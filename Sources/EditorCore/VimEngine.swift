@@ -24,22 +24,23 @@ public enum ScrollPosition: Sendable {
 /// use a fake.
 public protocol VimHost: AnyObject {
     var text: NSString { get }
-    var selectedRange: NSRange { get }
+    /// The primary selection.
+    var selection: NSRange { get }
     /// Shows these ranges selected. A single empty range is a cursor.
-    func select(_ ranges: [NSRange])
+    func setSelection(_ ranges: [NSRange])
     func replace(_ range: NSRange, with string: String)
     /// Makes the edits until the matching `endChange` one undo step. Calls nest.
     func beginChange()
     func endChange()
-    func undo()
-    func redo()
+    func undoChange()
+    func redoChange()
     var clipboard: String? { get set }
     /// The offset `count` display lines below (or above) `index`, nearest to `x`.
     func displayLineMove(from index: Int, by count: Int, x: Double) -> Int
     /// The horizontal position of `index` on its display line.
     func x(of index: Int) -> Double
     var visibleLineCount: Int { get }
-    func scroll(_ index: Int, to position: ScrollPosition)
+    func scroll(lineContaining index: Int, to position: ScrollPosition)
     func showFind()
     /// The search text, shared with the find bar.
     var searchString: String? { get set }
@@ -209,7 +210,7 @@ public final class VimEngine {
     /// Call when the selection changed outside the engine, such as by a click.
     public func selectionDidChange() {
         guard let host else { return }
-        let selection = host.selectedRange
+        let selection = host.selection
         switch mode {
         case .insert:
             return
@@ -240,7 +241,7 @@ public final class VimEngine {
         mode = .normal
         pending = Pending()
         insertSession = nil
-        cursor = clampedToLine(host?.selectedRange.location ?? 0)
+        cursor = clampedToLine(host?.selection.location ?? 0)
         showSelection()
     }
 
@@ -256,19 +257,19 @@ public final class VimEngine {
             insertNewline()
             return true
         case .ctrl("w"):
-            let position = host.selectedRange.location
+            let position = host.selection.location
             let start = buffer.wordBackward(from: position, big: false)
             let lineStart = buffer.lineStart(at: position)
             let from = position > lineStart ? max(start, lineStart) : start
             host.replace(NSRange(location: from, length: position - from), with: "")
-            host.select([NSRange(location: from, length: 0)])
+            host.setSelection([NSRange(location: from, length: 0)])
             return true
         case .ctrl("u"):
-            let position = host.selectedRange.location
+            let position = host.selection.location
             let indentEnd = buffer.firstNonBlank(at: position)
             let from = position > indentEnd ? indentEnd : buffer.lineStart(at: position)
             host.replace(NSRange(location: from, length: position - from), with: "")
-            host.select([NSRange(location: from, length: 0)])
+            host.setSelection([NSRange(location: from, length: 0)])
             return true
         default:
             return false
@@ -279,24 +280,24 @@ public final class VimEngine {
     /// keeps the line's indentation otherwise.
     private func insertNewline() {
         guard let host else { return }
-        let selection = host.selectedRange
+        let selection = host.selection
         let b = buffer
         let lineStart = b.lineStart(at: selection.location)
         let line = b.substring(NSRange(location: lineStart, length: b.lineContentEnd(at: selection.location) - lineStart))
         if let list = ListContinuation(line: line), selection.location >= lineStart + list.prefixLength {
             if list.isEmpty {
                 host.replace(NSRange(location: lineStart, length: list.prefixLength), with: "")
-                host.select([NSRange(location: lineStart, length: 0)])
+                host.setSelection([NSRange(location: lineStart, length: 0)])
             } else {
                 host.replace(selection, with: "\n" + list.next)
-                host.select([NSRange(location: selection.location + 1 + (list.next as NSString).length, length: 0)])
+                host.setSelection([NSRange(location: selection.location + 1 + (list.next as NSString).length, length: 0)])
             }
             return
         }
         let indent = b.substring(NSRange(location: lineStart, length: b.firstNonBlank(at: lineStart) - lineStart))
         let indentation = selection.location > lineStart ? indent : ""
         host.replace(selection, with: "\n" + indentation)
-        host.select([NSRange(location: selection.location + 1 + (indentation as NSString).length, length: 0)])
+        host.setSelection([NSRange(location: selection.location + 1 + (indentation as NSString).length, length: 0)])
     }
 
     private func enterInsert(at position: Int, count: Int = 1, block: BlockInsert? = nil) {
@@ -309,12 +310,12 @@ public final class VimEngine {
         if recording == nil, !replaying {
             recording = Recording(keys: pending.keys)
         }
-        host.select([NSRange(location: position, length: 0)])
+        host.setSelection([NSRange(location: position, length: 0)])
     }
 
     private func leaveInsert() {
         guard let host else { return }
-        var position = host.selectedRange.location
+        var position = host.selection.location
         // Leaving insert mode steps back onto the last inserted character,
         // except after a block insert.
         var resting: Int?
@@ -497,9 +498,9 @@ public final class VimEngine {
             }
         case .z:
             switch c {
-            case "z": host?.scroll(cursor, to: .center)
-            case "t": host?.scroll(cursor, to: .top)
-            case "b": host?.scroll(cursor, to: .bottom)
+            case "z": host?.scroll(lineContaining: cursor, to: .center)
+            case "t": host?.scroll(lineContaining: cursor, to: .top)
+            case "b": host?.scroll(lineContaining: cursor, to: .bottom)
             default: break
             }
             pending = Pending()
@@ -568,13 +569,13 @@ public final class VimEngine {
                 cursor = clampedToLine(end)
             }
         case .char("u"):
-            for _ in 0..<count { host.undo() }
-            cursor = clampedToLine(host.selectedRange.location)
+            for _ in 0..<count { host.undoChange() }
+            cursor = clampedToLine(host.selection.location)
             pending = Pending()
             showSelection()
         case .ctrl("r"):
-            for _ in 0..<count { host.redo() }
-            cursor = clampedToLine(host.selectedRange.location)
+            for _ in 0..<count { host.redoChange() }
+            cursor = clampedToLine(host.selection.location)
             pending = Pending()
             showSelection()
         case .char("."):
@@ -731,9 +732,9 @@ public final class VimEngine {
         }
         if mode == .insert {
             if let inserted = change.inserted, !inserted.isEmpty {
-                let at = host.selectedRange.location
+                let at = host.selection.location
                 host.replace(NSRange(location: at, length: 0), with: inserted)
-                host.select([NSRange(location: at + (inserted as NSString).length, length: 0)])
+                host.setSelection([NSRange(location: at + (inserted as NSString).length, length: 0)])
             }
             leaveInsert()
         }
@@ -778,7 +779,7 @@ public final class VimEngine {
         }
         pending = Pending()
         if motion.isVertical, [.halfPageDown, .halfPageUp, .pageDown, .pageUp].contains(motion) {
-            host?.scroll(cursor, to: .center)
+            host?.scroll(lineContaining: cursor, to: .center)
         }
         showSelection()
     }
@@ -1414,10 +1415,10 @@ public final class VimEngine {
         guard let host else { return }
         switch mode {
         case .normal, .insert:
-            host.select([NSRange(location: cursor, length: 0)])
+            host.setSelection([NSRange(location: cursor, length: 0)])
         case .visual:
             let ranges = selectionRanges().filter { $0.length > 0 }
-            host.select(ranges.isEmpty ? [NSRange(location: cursor, length: 0)] : ranges)
+            host.setSelection(ranges.isEmpty ? [NSRange(location: cursor, length: 0)] : ranges)
         }
     }
 }

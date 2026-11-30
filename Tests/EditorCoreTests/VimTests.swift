@@ -6,7 +6,7 @@ import Testing
 /// character's x is its column.
 final class FakeHost: VimHost {
     let string: NSMutableString
-    var selection: [NSRange]
+    var selections: [NSRange]
     var clipboard: String?
     var searchString: String?
     var findShown = false
@@ -19,19 +19,19 @@ final class FakeHost: VimHost {
 
     init(_ text: String, cursor: Int) {
         string = NSMutableString(string: text)
-        selection = [NSRange(location: cursor, length: 0)]
+        selections = [NSRange(location: cursor, length: 0)]
     }
 
     var text: NSString { string }
-    var selectedRange: NSRange { selection[0] }
+    var selection: NSRange { selections[0] }
 
-    func select(_ ranges: [NSRange]) {
-        selection = ranges
+    func setSelection(_ ranges: [NSRange]) {
+        selections = ranges
     }
 
     func replace(_ range: NSRange, with replacement: String) {
         if depth == 0 {
-            undoStack.append((string as String, selectedRange))
+            undoStack.append((string as String, selection))
             redoStack = []
         }
         string.replaceCharacters(in: range, with: replacement)
@@ -41,7 +41,7 @@ final class FakeHost: VimHost {
     }
 
     func beginChange() {
-        if depth == 0 { groupStart = (string as String, selectedRange) }
+        if depth == 0 { groupStart = (string as String, selection) }
         depth += 1
     }
 
@@ -53,18 +53,18 @@ final class FakeHost: VimHost {
         }
     }
 
-    func undo() {
-        guard let (text, selection) = undoStack.popLast() else { return }
-        redoStack.append((string as String, selectedRange))
+    func undoChange() {
+        guard let (text, restored) = undoStack.popLast() else { return }
+        redoStack.append((string as String, selection))
         string.setString(text)
-        self.selection = [selection]
+        selections = [restored]
     }
 
-    func redo() {
-        guard let (text, selection) = redoStack.popLast() else { return }
-        undoStack.append((string as String, selectedRange))
+    func redoChange() {
+        guard let (text, restored) = redoStack.popLast() else { return }
+        undoStack.append((string as String, selection))
         string.setString(text)
-        self.selection = [selection]
+        selections = [restored]
     }
 
     func displayLineMove(from index: Int, by count: Int, x: Double) -> Int {
@@ -90,19 +90,19 @@ final class FakeHost: VimHost {
     }
 
     var visibleLineCount: Int { 10 }
-    func scroll(_ index: Int, to position: ScrollPosition) {}
+    func scroll(lineContaining index: Int, to position: ScrollPosition) {}
     func showFind() { findShown = true }
 
     /// Types like the text view does in insert mode.
     func type(_ key: Key) {
         switch key {
         case .char(let c):
-            replace(selectedRange, with: String(c))
-            selection = [NSRange(location: selectedRange.location + (String(c) as NSString).length, length: 0)]
+            replace(selection, with: String(c))
+            selections = [NSRange(location: selection.location + (String(c) as NSString).length, length: 0)]
         case .backspace:
-            guard selectedRange.location > 0 else { return }
-            replace(NSRange(location: selectedRange.location - 1, length: 1), with: "")
-            selection = [NSRange(location: selectedRange.location - 1, length: 0)]
+            guard selection.location > 0 else { return }
+            replace(NSRange(location: selection.location - 1, length: 1), with: "")
+            selections = [NSRange(location: selection.location - 1, length: 0)]
         default:
             break
         }
@@ -151,7 +151,7 @@ func vim(_ text: String, _ input: String, clipboard: String? = nil, host existin
         host.type(key)
     }
     existing?(host)
-    let position = engine.mode == .insert ? host.selectedRange.location : engine.cursor
+    let position = engine.mode == .insert ? host.selection.location : engine.cursor
     let result = NSMutableString(string: host.string)
     result.insert("|", at: position)
     return result as String
@@ -352,10 +352,10 @@ func vim(_ text: String, _ input: String, clipboard: String? = nil, host existin
     let host = FakeHost("abc\ndef", cursor: 0)
     let engine = VimEngine()
     engine.host = host
-    host.selection = [NSRange(location: 3, length: 0)]
+    host.selections = [NSRange(location: 3, length: 0)]
     engine.selectionDidChange()
     #expect(engine.cursor == 2)
-    host.selection = [NSRange(location: 4, length: 2)]
+    host.selections = [NSRange(location: 4, length: 2)]
     engine.selectionDidChange()
     #expect(engine.mode == .visual(.character))
     #expect(engine.cursor == 5)
