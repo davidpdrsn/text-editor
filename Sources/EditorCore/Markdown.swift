@@ -25,12 +25,12 @@ public struct MarkdownSyntax: Equatable {
     }
 }
 
-public struct Styled: Equatable {
+public struct Styled: Hashable {
     public var range: NSRange
     public var style: Style
 }
 
-public enum Style: Equatable {
+public enum Style: Hashable {
     case heading(level: Int)
     case strong
     case emphasis
@@ -48,7 +48,7 @@ public enum Style: Equatable {
 }
 
 /// Syntax highlighting categories for code blocks.
-public enum TokenKind: Equatable, CaseIterable {
+public enum TokenKind: Hashable, CaseIterable {
     case keyword, string, comment, number, function, type, property, variable, `operator`, punctuation, tag,
         attribute, escape
 
@@ -75,13 +75,13 @@ public enum TokenKind: Equatable, CaseIterable {
     }
 }
 
-public struct Concealment: Equatable {
+public struct Concealment: Hashable {
     public var range: NSRange
     public var kind: Kind
     /// The lines or block that reveal this syntax when they hold the cursor.
     public var unit: NSRange
 
-    public enum Kind: Equatable {
+    public enum Kind: Hashable {
         /// Not drawn and takes no space.
         case hide
         /// A list marker such as `-`, drawn as a bullet.
@@ -95,11 +95,11 @@ public struct Concealment: Equatable {
     }
 }
 
-public struct Block: Equatable {
+public struct Block: Hashable {
     public var range: NSRange
     public var kind: Kind
 
-    public enum Kind: Equatable {
+    public enum Kind: Hashable {
         case code
         case quote(depth: Int)
         /// An image, drawn below the line that holds its syntax.
@@ -108,14 +108,14 @@ public struct Block: Equatable {
     }
 }
 
-public struct Table: Equatable {
+public struct Table: Hashable {
     public var range: NSRange
     /// The first row is the header. The delimiter row is not a row.
     public var rows: [[NSRange]]
     public var alignments: [Alignment]
     public var delimiterRow: NSRange
 
-    public enum Alignment: Equatable {
+    public enum Alignment: Hashable {
         case leading, center, trailing
     }
 }

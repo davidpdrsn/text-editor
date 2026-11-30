@@ -17,7 +17,8 @@ final class EditorTextView: NSTextView {
     private var isEngineDriving = false
     /// Undo groups the engine opened, plus one per event for other edits.
     private var changeDepth = 0
-    private var needsReparse = false
+    /// The edits since live preview last restyled, as one.
+    private var pendingEdit: Edit?
     private var refreshScheduled = false
     /// The character drawn inverted under the block cursor.
     private var invertedCharacter: NSRange?
@@ -310,9 +311,9 @@ final class EditorTextView: NSTextView {
     /// Restyles after edits and cursor moves, and redraws the cursor.
     func refresh() {
         if let preview, !hasMarkedText() {
-            if needsReparse {
-                needsReparse = false
-                preview.reparse(active: activeRange)
+            if let edit = pendingEdit {
+                pendingEdit = nil
+                preview.update(after: edit, active: activeRange)
             } else {
                 preview.setActive(activeRange)
             }
@@ -485,7 +486,8 @@ extension EditorTextView: NSTextStorageDelegate {
         guard editedMask.contains(.editedCharacters) else { return }
         MainActor.assumeIsolated {
             engine.textDidChange(in: editedRange, changeInLength: delta)
-            needsReparse = true
+            let edit = Edit(range: editedRange, delta: delta)
+            pendingEdit = pendingEdit.map { $0.then(edit) } ?? edit
             if changeDepth > 0 {
                 // Typing inside an open undo group still counts as a change for
                 // autosave, before the group closes.

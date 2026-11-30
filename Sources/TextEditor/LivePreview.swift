@@ -13,7 +13,8 @@ extension NSAttributedString.Key {
 }
 
 final class ConcealMark: NSObject {
-    let concealment: Concealment
+    /// Moves with the text when an edit before it doesn't restyle it.
+    var concealment: Concealment
     let table: TableLayout?
 
     init(_ concealment: Concealment, table: TableLayout?) {
@@ -25,7 +26,8 @@ final class ConcealMark: NSObject {
 }
 
 final class BlockMark: NSObject {
-    let block: Block
+    /// Moves with the text when an edit before it doesn't restyle it.
+    var block: Block
     /// Set for a table that live preview draws as a grid, that is, one the
     /// cursor isn't in.
     var table: TableLayout?
@@ -41,7 +43,8 @@ final class BlockMark: NSObject {
 final class TableLayout {
     static let padding: CGFloat = 10
 
-    let table: Table
+    /// Moves with the text when an edit before it doesn't restyle it.
+    var table: Table
     /// The width of each cell's content, by row and column.
     let cellWidths: [[CGFloat]]
     let columnWidths: [CGFloat]
@@ -117,13 +120,85 @@ final class LivePreview {
         concealed = syntax.concealments(revealing: active, in: string)
         blockMarks = syntax.blocks.map(BlockMark.init)
         tableLayouts = [:]
+        indexHeadings()
+        apply(in: NSRange(location: 0, length: string.length))
+    }
+
+    /// Parses the text again after `edit` and restyles the lines whose
+    /// preview changed: the edited ones, syntax the edit made or broke, and
+    /// syntax the cursor revealed or concealed by moving.
+    func update(after edit: Edit, active: NSRange) {
+        let old = syntax
+        syntax = parser.parse(string)
+        var dirty = syntax.changedRange(from: old, by: edit)
+
+        let oldLines = string.lineRange(for: clampRange(edit.covering(self.active)))
+        let lines = string.lineRange(for: clampRange(active))
+        self.active = active
+        for concealment in syntax.concealments
+        where MarkdownSyntax.reveals(lines, concealment.unit) != MarkdownSyntax.reveals(oldLines, concealment.unit) {
+            dirty = NSUnionRange(dirty, concealment.unit)
+        }
+        concealed = syntax.concealments(revealing: active, in: string)
+
+        shiftMarks(after: edit)
+        // Blocks that only moved keep their mark, and with it a loaded
+        // image and a table's measured columns.
+        var moved: [Block: BlockMark] = [:]
+        for mark in blockMarks {
+            moved[mark.block] = mark
+        }
+        blockMarks = syntax.blocks.map { moved[$0] ?? BlockMark($0) }
+        tableLayouts = [:]
+        for mark in blockMarks {
+            if case .table(let index) = mark.block.kind, let layout = mark.table {
+                tableLayouts[index] = layout
+            }
+        }
+        indexHeadings()
+        apply(in: string.lineRange(for: clampRange(dirty)))
+    }
+
+    /// The text storage moved the attributes after an edit along with the
+    /// text, but the marks among them still hold the ranges from before it.
+    /// Marks the edit touched get replaced when their lines are restyled.
+    private func shiftMarks(after edit: Edit) {
+        guard edit.delta != 0, NSMaxRange(edit.range) < string.length else { return }
+        let after = NSRange(location: NSMaxRange(edit.range), length: string.length - NSMaxRange(edit.range))
+        var tables = Set<ObjectIdentifier>()
+        func shift(_ layout: TableLayout?) {
+            guard let layout, tables.insert(ObjectIdentifier(layout)).inserted else { return }
+            layout.table.range.location += edit.delta
+            layout.table.delimiterRow.location += edit.delta
+            layout.table.rows = layout.table.rows.map { $0.map { NSRange(location: $0.location + edit.delta, length: $0.length) } }
+        }
+        var previous: AnyObject?
+        storage.enumerateAttribute(.conceal, in: after) { value, _, _ in
+            guard let mark = value as? ConcealMark, mark !== previous else { return }
+            previous = mark
+            if let range = edit.shifted(mark.concealment.range), let unit = edit.shifted(mark.concealment.unit) {
+                mark.concealment.range = range
+                mark.concealment.unit = unit
+                shift(mark.table)
+            }
+        }
+        storage.enumerateAttribute(.block, in: after) { value, _, _ in
+            guard let mark = value as? BlockMark, mark !== previous else { return }
+            previous = mark
+            if let range = edit.shifted(mark.block.range) {
+                mark.block.range = range
+                shift(mark.table)
+            }
+        }
+    }
+
+    private func indexHeadings() {
         headingLevels = [:]
         for styled in syntax.styles {
             if case .heading(let level) = styled.style {
                 headingLevels[styled.range.location] = level
             }
         }
-        apply(in: NSRange(location: 0, length: string.length))
     }
 
     /// Reveals the syntax around `range` and conceals it where the cursor left.
@@ -247,16 +322,17 @@ final class LivePreview {
                 tableLayouts[index] = nil
                 continue
             }
-            let widths = table.rows.map { row in row.map(visibleWidth) }
+            let hidden = concealed.filter { $0.kind == .hide && NSIntersectionRange($0.range, table.range).length > 0 }
+            let widths = table.rows.map { row in row.map { visibleWidth($0, hidden: hidden) } }
             let layout = TableLayout(table: table, cellWidths: widths)
             mark.table = layout
             tableLayouts[index] = layout
         }
     }
 
-    /// The width of `range` as drawn, leaving out concealed syntax.
-    private func visibleWidth(_ range: NSRange) -> CGFloat {
-        let hidden = concealed.filter { $0.kind == .hide && NSIntersectionRange($0.range, range).length > 0 }
+    /// The width of `range` as drawn, leaving out the `hidden` syntax in it.
+    private func visibleWidth(_ range: NSRange, hidden: [Concealment]) -> CGFloat {
+        let hidden = hidden.filter { NSIntersectionRange($0.range, range).length > 0 }
         let visible = NSMutableAttributedString(attributedString: storage.attributedSubstring(from: range))
         for concealment in hidden.reversed() {
             let local = NSIntersectionRange(concealment.range, range)

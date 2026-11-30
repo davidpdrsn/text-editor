@@ -201,11 +201,18 @@ enum Render {
         let typed = Date().timeIntervalSince(keyStart)
         if scenario == .large {
             print(String(format: "load %.1f ms, keys %.1f ms, %d characters", loaded * 1000, typed * 1000, storage.length))
+            // Type on the third line, so every mark after it moves.
+            for key in parseKeys("ggjjA") {
+                textView.engine.handle(key)
+            }
+            textView.refresh()
             let edit = Date()
-            textView.engine.handle(.char("o"))
             textView.insertText("x", replacementRange: textView.selectedRange())
             textView.refresh()
-            print(String(format: "edit and restyle %.1f ms", Date().timeIntervalSince(edit) * 1000))
+            print(String(format: "type and restyle %.1f ms", Date().timeIntervalSince(edit) * 1000))
+            textView.engine.handle(.escape)
+            textView.engine.handle(.char("G"))
+            textView.refresh()
         }
 
         // Give images time to load and layout time to settle.
