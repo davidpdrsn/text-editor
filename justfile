@@ -1,0 +1,83 @@
+# A nix dev shell points SDKROOT and DEVELOPER_DIR at nix's SDK, which breaks
+# Apple's swift. Strip them for every recipe.
+set shell := ["/usr/bin/env", "-u", "DEVELOPER_DIR", "-u", "SDKROOT", "zsh", "-euo", "pipefail", "-c"]
+
+app_name := "Text Editor"
+binary := "TextEditor"
+app := home_directory() / "Applications" / app_name + ".app"
+bundle := ".build" / app_name + ".app"
+lsregister := "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
+
+# SwiftPM passes the SDK to clang as --sysroot, so without -isysroot the binary
+# records the deployment target as its SDK version and AppKit draws old-style
+# windows.
+sdk_flags := "-Xswiftc -Xclang-linker -Xswiftc -isysroot -Xswiftc -Xclang-linker -Xswiftc " + `/usr/bin/env -u SDKROOT -u DEVELOPER_DIR /usr/bin/xcrun --show-sdk-path`
+
+default:
+    @just --list
+
+# Link the flake's tree-sitter runtime, grammars and queries into .deps
+deps:
+    nix build -o .deps .#default
+
+# Build a release binary
+build: deps
+    swift build -c release {{ sdk_flags }}
+
+# Run the unit tests
+test: deps
+    #!/usr/bin/env -u DEVELOPER_DIR -u SDKROOT zsh
+    set -euo pipefail
+    flags=()
+    # The Command Line Tools have no XCTest. Swift Testing needs these paths.
+    developer_dir="$(xcode-select -p)"
+    if [[ "$developer_dir" == *CommandLineTools* ]]; then
+      frameworks="$developer_dir/Library/Developer/Frameworks"
+      flags=(
+        -Xswiftc -F -Xswiftc "$frameworks"
+        -Xswiftc -Xfrontend -Xswiftc -disable-cross-import-overlays
+        -Xlinker -F -Xlinker "$frameworks"
+        -Xlinker -rpath -Xlinker "$frameworks"
+      )
+    fi
+    swift test "${flags[@]}"
+
+# Render a scenario to a PNG without showing a window, such as `just render markdown /tmp/a.png`
+render scenario out *flags: build
+    TEXT_EDITOR_GRAMMARS="$PWD/.deps" "$(swift build -c release --show-bin-path)/{{ binary }}" --render {{ scenario }} {{ out }} {{ flags }}
+
+# Render every scenario in light and dark mode into .build/renders
+renders: build
+    #!/usr/bin/env -u DEVELOPER_DIR -u SDKROOT zsh
+    set -euo pipefail
+    bin="$(swift build -c release --show-bin-path)/{{ binary }}"
+    rm -rf .build/renders && mkdir -p .build/renders
+    for scenario in $("$bin" --list-scenarios); do
+      for appearance in light dark; do
+        TEXT_EDITOR_GRAMMARS="$PWD/.deps" "$bin" --render "$scenario" ".build/renders/$scenario-$appearance.png" --$appearance
+      done
+    done
+    ls .build/renders
+
+# Assemble and sign .build/Text Editor.app
+bundle: build
+    rm -rf "{{ bundle }}"
+    mkdir -p "{{ bundle }}/Contents/MacOS" "{{ bundle }}/Contents/Resources/TreeSitter"
+    cp "$(swift build -c release --show-bin-path)/{{ binary }}" "{{ bundle }}/Contents/MacOS/"
+    cp Support/Info.plist "{{ bundle }}/Contents/"
+    cp -RL .deps/grammars .deps/queries "{{ bundle }}/Contents/Resources/TreeSitter/"
+    chmod -R u+w "{{ bundle }}"
+    codesign --force --sign - "{{ bundle }}/Contents/Resources/TreeSitter/grammars/"*.dylib
+    codesign --force --sign - "{{ bundle }}"
+
+# Install into ~/Applications and launch it in the background
+install: bundle
+    pkill -x {{ binary }} || true
+    rm -rf "{{ app }}"
+    mkdir -p "$(dirname "{{ app }}")"
+    cp -R "{{ bundle }}" "{{ app }}"
+    "{{ lsregister }}" -u "{{ bundle }}" 2>/dev/null || true
+    "{{ lsregister }}" -f "{{ app }}"
+    open -g "{{ app }}"
+    sleep 3
+    pgrep -x {{ binary }} >/dev/null && echo "Installed and running {{ app }}"
