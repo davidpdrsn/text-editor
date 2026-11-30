@@ -1,31 +1,39 @@
 import AppKit
 import EditorCore
 
-/// The editor: an `NSTextView` that sends keys to the vim engine, draws a
-/// red block cursor in normal and visual mode and a red bar in insert mode,
-/// and keeps the markdown live preview up to date.
+enum ScrollPosition {
+    case center, top, bottom
+}
+
+/// The editor: an `NSTextView` whose keys go to an embedded Neovim. It shows
+/// Neovim's text, cursor and selection, draws a red block cursor in normal
+/// and visual mode and a red bar in insert mode, and keeps the markdown live
+/// preview up to date.
+///
+/// Neovim owns the text. The view applies the changes Neovim sends, and
+/// sends Neovim every edit AppKit would make itself, such as a paste or a
+/// find and replace, instead of making it.
 @MainActor
 final class EditorTextView: NSTextView {
-    let engine = VimEngine()
     var preview: LivePreview?
     /// Render mode shows the cursor in a window that is never key.
     var alwaysShowsCursor = false
-    var onModeChange: ((Mode) -> Void)?
+    /// Nil when Neovim can't start. The view is then an ordinary text view.
+    private(set) var session: VimSession?
 
-    /// Set while the engine handles a key, so the selection changes it makes
-    /// aren't mistaken for clicks.
-    private var isEngineDriving = false
-    /// Undo groups the engine opened, plus one per event for other edits.
-    private var changeDepth = 0
+    /// Set while the view changes its text or selection itself, for Neovim
+    /// or for marked text, so the change isn't sent to Neovim.
+    private var isApplyingVim = false
     /// The edits since live preview last restyled, as one.
     private var pendingEdit: Edit?
     private var refreshScheduled = false
     /// The character drawn inverted under the block cursor.
     private var invertedCharacter: NSRange?
     private var lastCursorRect: NSRect?
-    /// The find bar moved the selection, so returning to the text collapses it.
+    /// The find bar moved the selection, so returning to the text puts the
+    /// cursor on the match.
     private var selectionMovedByFind = false
-    private var lastMode: Mode = .normal
+    private var findsBackward = false
 
     static func make(storage: NSTextStorage) -> EditorTextView {
         let layoutManager = EditorLayoutManager()
@@ -46,7 +54,6 @@ final class EditorTextView: NSTextView {
     private func configure() {
         isRichText = false
         importsGraphics = false
-        allowsUndo = true
         usesFindBar = true
         isIncrementalSearchingEnabled = true
         isAutomaticQuoteSubstitutionEnabled = false
@@ -68,12 +75,10 @@ final class EditorTextView: NSTextView {
         maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
         layoutManager?.delegate = glyphs
         textStorage?.delegate = self
-        engine.host = self
     }
 
     /// Plain text files: one monospaced font, no live preview.
-    func usePlainText() {
-        preview = nil
+    private func usePlainText() {
         let attributes: [NSAttributedString.Key: Any] = [
             .font: Theme.plain, .foregroundColor: Theme.text, .paragraphStyle: Self.plainParagraph,
         ]
@@ -89,19 +94,65 @@ final class EditorTextView: NSTextView {
         return style
     }()
 
-    /// Starts over after the text was loaded: normal mode at the start, styled.
+    /// Starts over after the text was loaded: a new Neovim on the text, in
+    /// normal mode at the start.
     func textDidLoad() {
-        isEngineDriving = true
-        setSelectedRange(NSRange(location: 0, length: 0))
-        engine.reset()
-        isEngineDriving = false
+        session?.stop()
+        applyingVim { setSelectedRange(NSRange(location: 0, length: 0)) }
+        do {
+            session = try VimSession(executable: try Self.neovim(), host: self)
+            allowsUndo = false
+        } catch {
+            NSLog("Text Editor: vim bindings are off, since Neovim didn't start: %@", "\(error)")
+            session = nil
+            allowsUndo = true
+        }
+        restyle()
+    }
+
+    /// Styles the whole text again, after live preview was turned on or off.
+    func restyle() {
         if let preview {
             typingAttributes = [.font: Theme.body, .foregroundColor: Theme.text]
             preview.reparse(active: activeRange)
         } else {
             usePlainText()
         }
+        pendingEdit = nil
         updateCursor()
+    }
+
+    func stopVim() {
+        session?.stop()
+    }
+
+    /// The bundled Neovim, or `TEXT_EDITOR_NVIM` when it's set.
+    private static func neovim() throws -> URL {
+        if let path = ProcessInfo.processInfo.environment["TEXT_EDITOR_NVIM"] {
+            return URL(fileURLWithPath: path)
+        }
+        // Neovim finds its runtime files in ../share/nvim/runtime.
+        guard let url = Bundle.main.resourceURL?.appendingPathComponent("nvim/bin/nvim"),
+            FileManager.default.isExecutableFile(atPath: url.path)
+        else {
+            throw CocoaError(.fileNoSuchFile)
+        }
+        return url
+    }
+
+    /// Waits until Neovim has handled every key sent so far and the view
+    /// shows the result. For render mode, which has no other way to know.
+    func waitForVim() {
+        guard let session else { return }
+        var done = false
+        Task {
+            await session.sync()
+            done = true
+        }
+        while !done {
+            RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.01))
+        }
+        refresh()
     }
 
     // MARK: Layout
@@ -117,44 +168,184 @@ final class EditorTextView: NSTextView {
 
     // MARK: Keys
 
+    private var mode: VimMode {
+        session?.mode ?? .insert
+    }
+
+    private var isInserting: Bool {
+        mode == .insert || mode == .replace
+    }
+
+    /// Control keys macOS gives Emacs bindings, which insert mode keeps.
+    /// Other control keys go to Neovim, such as Ctrl-W and Ctrl-O.
+    private static let macControlKeys: Set<String> = ["a", "e", "b", "f", "n", "p", "d", "h", "k"]
+
     override func keyDown(with event: NSEvent) {
-        guard !hasMarkedText(), let key = Self.key(for: event) else {
-            super.keyDown(with: event)
-            refresh()
-            return
+        guard let session, !session.hasExited else { return super.keyDown(with: event) }
+        if hasMarkedText() {
+            // Composing a character, such as with a dead key or an input method.
+            return interpretKeyEvents([event])
         }
-        let handled = drivingEngine { engine.handle(key) }
-        if !handled {
-            super.keyDown(with: event)
-        }
-        refresh()
-    }
-
-    static func key(for event: NSEvent) -> Key? {
         let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-        if modifiers.contains(.command) { return nil }
-        switch event.keyCode {
-        case 53: return .escape
-        case 36, 76: return .enter
-        case 51: return .backspace
-        case 48: return .tab
-        case 123: return .left
-        case 124: return .right
-        case 125: return .down
-        case 126: return .up
-        default: break
+        let bare = event.charactersIgnoringModifiers?.lowercased() ?? ""
+        let macControl = !modifiers.contains(.control) || Self.macControlKeys.contains(bare)
+        // Command keys no menu item took, such as Cmd-Left, and keys typed
+        // in insert mode go through the standard text bindings.
+        if modifiers.contains(.command) || (isInserting && event.keyCode != 53 && macControl) {
+            // Through the input system, so dead keys, input methods and the
+            // standard text bindings work. insertText and doCommand get the result.
+            return interpretKeyEvents([event])
         }
-        if modifiers.contains(.control), let c = event.charactersIgnoringModifiers?.lowercased().first {
-            return .ctrl(c)
+        if let keys = Self.notation(for: event) {
+            session.input(keys)
         }
-        return event.characters?.first.map(Key.char)
     }
 
-    private func drivingEngine<T>(_ body: () -> T) -> T {
-        let wasDriving = isEngineDriving
-        isEngineDriving = true
-        defer { isEngineDriving = wasDriving }
-        return body()
+    private static func notation(for event: NSEvent) -> String? {
+        let flags = event.modifierFlags
+        var modifiers: VimKeys.Modifiers = []
+        if flags.contains(.shift) { modifiers.insert(.shift) }
+        if flags.contains(.control) { modifiers.insert(.control) }
+        if flags.contains(.option) { modifiers.insert(.option) }
+        return VimKeys.notation(
+            keyCode: event.keyCode, characters: event.characters, bareCharacters: event.charactersIgnoringModifiers,
+            modifiers: modifiers)
+    }
+
+    override func insertText(_ string: Any, replacementRange: NSRange) {
+        guard let session else { return super.insertText(string, replacementRange: replacementRange) }
+        let text = (string as? NSAttributedString)?.string ?? (string as? String) ?? ""
+        removeMarkedText()
+        if isInserting {
+            session.type(text)
+        } else {
+            // Text that didn't come from typing, such as from the emoji
+            // picker, isn't a command.
+            session.paste(text)
+        }
+    }
+
+    /// Insert mode's text commands, from the standard key bindings, in
+    /// Neovim's terms.
+    private static let commands: [Selector: String] = [
+        #selector(deleteBackward(_:)): "<BS>",
+        #selector(deleteBackwardByDecomposingPreviousCharacter(_:)): "<BS>",
+        #selector(deleteForward(_:)): "<Del>",
+        #selector(deleteWordBackward(_:)): "<C-w>",
+        #selector(deleteToBeginningOfLine(_:)): "<C-u>",
+        #selector(deleteToEndOfParagraph(_:)): "<C-o>D",
+        #selector(deleteToEndOfLine(_:)): "<C-o>D",
+        #selector(insertNewline(_:)): "<CR>",
+        #selector(insertNewlineIgnoringFieldEditor(_:)): "<CR>",
+        #selector(insertTab(_:)): "<Tab>",
+        #selector(insertBacktab(_:)): "<C-d>",
+        #selector(cancelOperation(_:)): "<Esc>",
+        #selector(moveLeft(_:)): "<Left>",
+        #selector(moveRight(_:)): "<Right>",
+        #selector(moveBackward(_:)): "<Left>",
+        #selector(moveForward(_:)): "<Right>",
+        #selector(moveUp(_:)): "<Up>",
+        #selector(moveDown(_:)): "<Down>",
+        #selector(moveWordLeft(_:)): "<S-Left>",
+        #selector(moveWordRight(_:)): "<S-Right>",
+        #selector(moveToBeginningOfLine(_:)): "<Home>",
+        #selector(moveToLeftEndOfLine(_:)): "<Home>",
+        #selector(moveToBeginningOfParagraph(_:)): "<Home>",
+        #selector(moveToEndOfLine(_:)): "<End>",
+        #selector(moveToRightEndOfLine(_:)): "<End>",
+        #selector(moveToEndOfParagraph(_:)): "<End>",
+        #selector(moveToBeginningOfDocument(_:)): "<C-Home>",
+        #selector(moveToEndOfDocument(_:)): "<C-End>",
+        #selector(pageUp(_:)): "<PageUp>",
+        #selector(pageDown(_:)): "<PageDown>",
+    ]
+
+    override func doCommand(by selector: Selector) {
+        guard let session else { return super.doCommand(by: selector) }
+        if let keys = Self.commands[selector] {
+            session.input(keys)
+        } else if let event = NSApp.currentEvent, event.type == .keyDown,
+            event.modifierFlags.contains(.control), let keys = Self.notation(for: event)
+        {
+            session.input(keys)
+        }
+    }
+
+    // MARK: Marked text
+
+    override func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
+        applyingVim { super.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange) }
+        session?.hostTextDidChange()
+    }
+
+    /// The input system ended composing without inserting, such as when the
+    /// window lost focus. The composed text goes to Neovim.
+    override func unmarkText() {
+        guard let session, hasMarkedText(), let storage = textStorage else { return super.unmarkText() }
+        let text = storage.attributedSubstring(from: markedRange()).string
+        removeMarkedText()
+        session.type(text)
+    }
+
+    /// Takes the text being composed out of the view, since it isn't in
+    /// Neovim's buffer.
+    private func removeMarkedText() {
+        guard hasMarkedText(), let storage = textStorage else { return }
+        let range = markedRange()
+        applyingVim {
+            super.unmarkText()
+            storage.replaceCharacters(in: range, with: "")
+        }
+        session?.hostTextDidChange()
+    }
+
+    // MARK: Edits from AppKit
+
+    override func shouldChangeText(in affectedCharRange: NSRange, replacementString: String?) -> Bool {
+        guard let session, !isApplyingVim else {
+            return super.shouldChangeText(in: affectedCharRange, replacementString: replacementString)
+        }
+        session.replace(affectedCharRange, with: replacementString ?? "")
+        return false
+    }
+
+    override func shouldChangeText(inRanges affectedRanges: [NSValue], replacementStrings: [String]?) -> Bool {
+        guard let session, !isApplyingVim else {
+            return super.shouldChangeText(inRanges: affectedRanges, replacementStrings: replacementStrings)
+        }
+        let strings = replacementStrings ?? affectedRanges.map { _ in "" }
+        session.replace(zip(affectedRanges, strings).map { ($0.rangeValue, $1) })
+        return false
+    }
+
+    override func paste(_ sender: Any?) {
+        guard let session, let text = NSPasteboard.general.string(forType: .string) else {
+            return super.paste(sender)
+        }
+        session.paste(text)
+    }
+
+    override func cut(_ sender: Any?) {
+        guard let session, case .visual = mode else { return super.cut(sender) }
+        // vim's delete puts the text on the clipboard.
+        session.input("d")
+    }
+
+    @objc func undo(_ sender: Any?) {
+        session?.input("<Esc>u")
+    }
+
+    @objc func redo(_ sender: Any?) {
+        session?.input("<Esc><C-r>")
+    }
+
+    override func validateUserInterfaceItem(_ item: any NSValidatedUserInterfaceItem) -> Bool {
+        switch item.action {
+        case #selector(undo(_:)), #selector(redo(_:)):
+            return session != nil
+        default:
+            return super.validateUserInterfaceItem(item)
+        }
     }
 
     // MARK: Mouse
@@ -168,7 +359,6 @@ final class EditorTextView: NSTextView {
             return
         }
         super.mouseDown(with: event)
-        refresh()
     }
 
     private func characterIndex(at point: NSPoint) -> Int? {
@@ -215,12 +405,12 @@ final class EditorTextView: NSTextView {
             stop.pointee = true
         }
         guard let box else { return false }
-        drivingEngine {
-            beginChange()
-            replace(box.range, with: box.checked ? " " : "x")
-            endChange()
+        if let session {
+            session.replace(box.range, with: box.checked ? " " : "x")
+        } else if shouldChangeText(in: box.range, replacementString: box.checked ? " " : "x") {
+            storage.replaceCharacters(in: box.range, with: box.checked ? " " : "x")
+            didChangeText()
         }
-        refresh()
         return true
     }
 
@@ -230,15 +420,15 @@ final class EditorTextView: NSTextView {
         _ ranges: [NSValue], affinity: NSSelectionAffinity, stillSelecting stillSelectingFlag: Bool
     ) {
         super.setSelectedRanges(ranges, affinity: affinity, stillSelecting: stillSelectingFlag)
-        guard engine.host != nil else { return }
-        if window?.firstResponder !== self, !isEngineDriving {
-            selectionMovedByFind = true
-        }
-        if !stillSelectingFlag, !isEngineDriving {
-            drivingEngine { engine.selectionDidChange() }
-        }
         invalidateRestorableState()
         scheduleRefresh()
+        guard let session, !isApplyingVim, !stillSelectingFlag else { return }
+        if window?.firstResponder !== self {
+            selectionMovedByFind = true
+        } else {
+            // A click, a drag or Select All.
+            session.select(selectedRange())
+        }
     }
 
     // MARK: Restoration
@@ -247,7 +437,7 @@ final class EditorTextView: NSTextView {
 
     override func encodeRestorableState(with coder: NSCoder) {
         super.encodeRestorableState(with: coder)
-        coder.encode(selectedRange().location, forKey: Self.cursorKey)
+        coder.encode(cursorIndex, forKey: Self.cursorKey)
     }
 
     /// Puts the cursor back where it was when the app quit.
@@ -255,23 +445,22 @@ final class EditorTextView: NSTextView {
         super.restoreState(with: coder)
         guard coder.containsValue(forKey: Self.cursorKey) else { return }
         let cursor = min(coder.decodeInteger(forKey: Self.cursorKey), textStorage?.length ?? 0)
-        drivingEngine {
-            setSelectedRange(NSRange(location: cursor, length: 0))
-            engine.reset()
-        }
+        session?.moveCursor(to: cursor)
+        applyingVim { setSelectedRange(NSRange(location: cursor, length: 0)) }
         refresh()
-        scroll(lineContaining: engine.cursor, to: .center)
+        scroll(lineContaining: cursor, to: .center)
     }
 
     override func becomeFirstResponder() -> Bool {
         let accepted = super.becomeFirstResponder()
         if accepted, selectionMovedByFind {
-            // Back from the find bar: the cursor goes to the match, in normal mode.
+            // Back from the find bar: the cursor goes to the match, and n
+            // and N repeat the search.
             selectionMovedByFind = false
-            drivingEngine {
-                setSelectedRange(NSRange(location: selectedRange().location, length: 0))
-                engine.reset()
+            if let search = NSPasteboard(name: .find).string(forType: .string), !search.isEmpty {
+                session?.setSearch(search, forward: !findsBackward)
             }
+            session?.moveCursor(to: selectedRange().location)
         }
         refresh()
         return accepted
@@ -297,6 +486,13 @@ final class EditorTextView: NSTextView {
         updateCursor(force: true)
     }
 
+    private func applyingVim(_ body: () -> Void) {
+        let was = isApplyingVim
+        isApplyingVim = true
+        defer { isApplyingVim = was }
+        body()
+    }
+
     // MARK: Refreshing
 
     private var activeRange: NSRange {
@@ -318,10 +514,6 @@ final class EditorTextView: NSTextView {
                 preview.setActive(activeRange)
             }
         }
-        if engine.mode != lastMode {
-            lastMode = engine.mode
-            onModeChange?(engine.mode)
-        }
         updateCursor()
     }
 
@@ -342,20 +534,27 @@ final class EditorTextView: NSTextView {
         alwaysShowsCursor || (window?.isKeyWindow == true && window?.firstResponder === self)
     }
 
-    private var isBlockCursor: Bool {
-        engine.mode != .insert
+    private enum CursorShape {
+        case block, bar, underline
+    }
+
+    private var cursorShape: CursorShape {
+        switch mode {
+        case .insert, .other: .bar
+        case .replace: .underline
+        default: .block
+        }
     }
 
     private var cursorIndex: Int {
-        if case .visual = engine.mode { return engine.cursor }
-        return selectedRange().location
+        min(session?.cursor ?? selectedRange().location, textStorage?.length ?? 0)
     }
 
     private func updateCursor(force: Bool = false) {
         guard let layoutManager, let storage = textStorage else { return }
         var inverted: NSRange?
         let index = cursorIndex
-        if isBlockCursor, showsCursor, index < storage.length, !isNewline(index) {
+        if cursorShape == .block, showsCursor, index < storage.length, !isNewline(index) {
             inverted = (storage.string as NSString).rangeOfComposedCharacterSequence(at: index)
         }
         if inverted != invertedCharacter || force {
@@ -386,7 +585,7 @@ final class EditorTextView: NSTextView {
         guard showsCursor, let layoutManager, let textContainer, let storage = textStorage else { return nil }
         let origin = textContainerOrigin
         let length = storage.length
-        let index = min(cursorIndex, length)
+        let index = cursorIndex
         let font: NSFont
         var x: CGFloat
         var baseline: CGFloat
@@ -420,8 +619,15 @@ final class EditorTextView: NSTextView {
         }
         let top = baseline - font.ascender
         let height = font.ascender - font.descender
-        let cursorWidth = isBlockCursor ? max(width ?? font.pointSize * 0.55, 2) : 2
-        return NSRect(x: origin.x + x, y: origin.y + top, width: cursorWidth, height: height)
+        let characterWidth = max(width ?? font.pointSize * 0.55, 2)
+        switch cursorShape {
+        case .block:
+            return NSRect(x: origin.x + x, y: origin.y + top, width: characterWidth, height: height)
+        case .bar:
+            return NSRect(x: origin.x + x, y: origin.y + top, width: 2, height: height)
+        case .underline:
+            return NSRect(x: origin.x + x, y: origin.y + top + height - 2, width: characterWidth, height: 2)
+        }
     }
 
     /// Called by the layout manager between the selection and the glyphs.
@@ -431,50 +637,36 @@ final class EditorTextView: NSTextView {
         rect.fill()
     }
 
-    // MARK: Undo
+    // MARK: Moving and scrolling
 
-    override func shouldChangeText(in affectedCharRange: NSRange, replacementString: String?) -> Bool {
-        // The undo manager groups only what this view groups. An edit outside
-        // an engine change gets a group that ends with the current event.
-        if changeDepth == 0 {
-            beginChange()
-            RunLoop.main.perform { [weak self] in
-                MainActor.assumeIsolated { self?.endChange() }
-            }
+    func scroll(lineContaining index: Int, to position: ScrollPosition) {
+        guard let layoutManager, let storage = textStorage, storage.length > 0 else { return }
+        let glyph = layoutManager.glyphIndexForCharacter(at: min(index, storage.length - 1))
+        let line = layoutManager.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
+            .offsetBy(dx: 0, dy: textContainerOrigin.y)
+        let visible = visibleRect
+        let y: CGFloat
+        switch position {
+        case .center: y = line.midY - visible.height / 2
+        case .top: y = line.minY - textContainerInset.height
+        case .bottom: y = line.maxY - visible.height + textContainerInset.height
         }
-        return super.shouldChangeText(in: affectedCharRange, replacementString: replacementString)
+        scroll(NSPoint(x: visible.minX, y: min(max(y, 0), max(frame.height - visible.height, 0))))
     }
 
-    @objc func undo(_ sender: Any?) {
-        menuUndo { undoChange() }
+    /// The character nearest a point in view coordinates, on the line there.
+    private func index(nearest point: NSPoint) -> Int {
+        guard let layoutManager, let textContainer, let storage = textStorage, storage.length > 0 else { return 0 }
+        let local = NSPoint(x: point.x - textContainerOrigin.x, y: point.y - textContainerOrigin.y)
+        let glyph = layoutManager.glyphIndex(for: local, in: textContainer)
+        return min(layoutManager.characterIndexForGlyph(at: glyph), storage.length)
     }
 
-    @objc func redo(_ sender: Any?) {
-        menuUndo { redoChange() }
-    }
-
-    private func menuUndo(_ body: () -> Void) {
-        drivingEngine {
-            if engine.mode == .insert {
-                engine.handle(.escape)
-            }
-            body()
-            engine.reset()
-        }
-        refresh()
-    }
-
-    override func validateUserInterfaceItem(_ item: any NSValidatedUserInterfaceItem) -> Bool {
-        switch item.action {
-        case #selector(undo(_:)):
-            (item as? NSMenuItem)?.title = undoManager?.undoMenuItemTitle ?? "Undo"
-            return undoManager?.canUndo ?? false
-        case #selector(redo(_:)):
-            (item as? NSMenuItem)?.title = undoManager?.redoMenuItemTitle ?? "Redo"
-            return undoManager?.canRedo ?? false
-        default:
-            return super.validateUserInterfaceItem(item)
-        }
+    private func lineRect(at index: Int) -> NSRect {
+        guard let layoutManager, let storage = textStorage, storage.length > 0 else { return .zero }
+        let glyph = layoutManager.glyphIndexForCharacter(at: min(index, storage.length - 1))
+        return layoutManager.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
+            .offsetBy(dx: textContainerOrigin.x, dy: textContainerOrigin.y)
     }
 }
 
@@ -485,70 +677,38 @@ extension EditorTextView: NSTextStorageDelegate {
     ) {
         guard editedMask.contains(.editedCharacters) else { return }
         MainActor.assumeIsolated {
-            engine.textDidChange(in: editedRange, changeInLength: delta)
             let edit = Edit(range: editedRange, delta: delta)
             pendingEdit = pendingEdit.map { $0.then(edit) } ?? edit
-            if changeDepth > 0 {
-                // Typing inside an open undo group still counts as a change for
-                // autosave, before the group closes.
-                (window?.windowController?.document as? NSDocument)?.updateChangeCount(.changeDone)
-            }
             scheduleRefresh()
         }
     }
 }
 
-extension EditorTextView: @MainActor VimHost {
+extension EditorTextView: @MainActor VimSessionHost {
     var text: NSString {
         textStorage?.mutableString ?? ""
     }
 
-    var selection: NSRange {
-        selectedRange()
+    func applyChange(in range: NSRange, with string: String) {
+        guard let storage = textStorage else { return }
+        applyingVim { storage.replaceCharacters(in: range, with: string) }
+        (window?.windowController?.document as? NSDocument)?.updateChangeCount(.changeDone)
     }
 
-    func setSelection(_ ranges: [NSRange]) {
-        let values = ranges.map { NSValue(range: $0) }
-        drivingEngine {
-            setSelectedRanges(values, affinity: .downstream, stillSelecting: false)
+    func vimStateDidChange() {
+        guard let session else { return }
+        let length = textStorage?.length ?? 0
+        let ranges = session.selection.isEmpty
+            ? [NSRange(location: min(session.cursor, length), length: 0)] : session.selection
+        applyingVim {
+            setSelectedRanges(ranges.map { NSValue(range: $0) }, affinity: .downstream, stillSelecting: false)
         }
-        if let first = ranges.first {
-            let index = engine.mode == .insert ? first.location : cursorIndex
-            scrollRangeToVisible(NSRange(location: min(index, textStorage?.length ?? 0), length: 0))
-        }
+        scrollRangeToVisible(NSRange(location: cursorIndex, length: 0))
+        refresh()
     }
 
-    func replace(_ range: NSRange, with string: String) {
-        guard let storage = textStorage, shouldChangeText(in: range, replacementString: string) else { return }
-        storage.replaceCharacters(in: range, with: string)
-        didChangeText()
-    }
-
-    func beginChange() {
-        if changeDepth == 0 {
-            breakUndoCoalescing()
-            undoManager?.beginUndoGrouping()
-        }
-        changeDepth += 1
-    }
-
-    func endChange() {
-        guard changeDepth > 0 else { return }
-        changeDepth -= 1
-        if changeDepth == 0 {
-            breakUndoCoalescing()
-            undoManager?.endUndoGrouping()
-        }
-    }
-
-    func undoChange() {
-        guard changeDepth == 0, let undoManager, undoManager.canUndo else { return }
-        undoManager.undo()
-    }
-
-    func redoChange() {
-        guard changeDepth == 0, let undoManager, undoManager.canRedo else { return }
-        undoManager.redo()
+    var continuesLists: Bool {
+        preview != nil
     }
 
     var clipboard: String? {
@@ -561,15 +721,11 @@ extension EditorTextView: @MainActor VimHost {
         }
     }
 
-    var searchString: String? {
-        get { NSPasteboard(name: .find).string(forType: .string) }
-        set {
-            let pasteboard = NSPasteboard(name: .find)
-            pasteboard.clearContents()
-            if let newValue {
-                pasteboard.setString(newValue, forType: .string)
-            }
-        }
+    func showFind(backward: Bool) {
+        findsBackward = backward
+        let item = NSMenuItem()
+        item.tag = NSTextFinder.Action.showFindInterface.rawValue
+        performTextFinderAction(item)
     }
 
     func displayLineMove(from index: Int, by count: Int, x: Double) -> Int {
@@ -602,28 +758,55 @@ extension EditorTextView: @MainActor VimHost {
         return Double(line.minX + layoutManager.location(forGlyphAt: glyph).x)
     }
 
-    var visibleLineCount: Int {
-        max(Int(visibleRect.height / (Theme.bodySize + Theme.lineSpacing + 4)), 2)
-    }
-
-    func scroll(lineContaining index: Int, to position: ScrollPosition) {
-        guard let layoutManager, let storage = textStorage, storage.length > 0 else { return }
-        let glyph = layoutManager.glyphIndexForCharacter(at: min(index, storage.length - 1))
-        let line = layoutManager.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
-            .offsetBy(dx: 0, dy: textContainerOrigin.y)
+    func scroll(_ command: ScrollCommand, count: Int, cursor: Int) -> Int? {
         let visible = visibleRect
-        let y: CGFloat
-        switch position {
-        case .center: y = line.midY - visible.height / 2
-        case .top: y = line.minY - textContainerInset.height
-        case .bottom: y = line.maxY - visible.height + textContainerInset.height
+        let lineHeight = Theme.bodySize + Theme.lineSpacing + 4
+        let cursorLine = lineRect(at: cursor)
+        let cursorX = x(of: cursor) + Double(textContainerOrigin.x)
+        // Scrolls by `delta` and moves the cursor as far, as vim's Ctrl-D does.
+        func scrollAndMove(by delta: CGFloat) -> Int {
+            let top = min(max(visible.minY + delta, 0), max(frame.height - visible.height, 0))
+            scroll(NSPoint(x: visible.minX, y: top))
+            return index(nearest: NSPoint(x: cursorX, y: cursorLine.midY + delta))
         }
-        scroll(NSPoint(x: visible.minX, y: max(y, 0)))
-    }
-
-    func showFind() {
-        let item = NSMenuItem()
-        item.tag = NSTextFinder.Action.showFindInterface.rawValue
-        performTextFinderAction(item)
+        // Keeps the cursor on screen after scrolling by lines.
+        func keepVisible() -> Int? {
+            let now = visibleRect
+            if cursorLine.minY < now.minY {
+                return index(nearest: NSPoint(x: cursorX, y: now.minY + lineHeight))
+            }
+            if cursorLine.maxY > now.maxY {
+                return index(nearest: NSPoint(x: cursorX, y: now.maxY - lineHeight))
+            }
+            return nil
+        }
+        let lines = CGFloat(count)
+        switch command {
+        case .center:
+            scroll(lineContaining: cursor, to: .center)
+            return nil
+        case .top:
+            scroll(lineContaining: cursor, to: .top)
+            return nil
+        case .bottom:
+            scroll(lineContaining: cursor, to: .bottom)
+            return nil
+        case .halfPageDown: return scrollAndMove(by: visible.height / 2 * lines)
+        case .halfPageUp: return scrollAndMove(by: -visible.height / 2 * lines)
+        case .pageDown: return scrollAndMove(by: (visible.height - 2 * lineHeight) * lines)
+        case .pageUp: return scrollAndMove(by: -(visible.height - 2 * lineHeight) * lines)
+        case .lineDown:
+            scroll(NSPoint(x: visible.minX, y: min(visible.minY + lineHeight * lines, max(frame.height - visible.height, 0))))
+            return keepVisible()
+        case .lineUp:
+            scroll(NSPoint(x: visible.minX, y: max(visible.minY - lineHeight * lines, 0)))
+            return keepVisible()
+        case .screenTop:
+            return index(nearest: NSPoint(x: textContainerOrigin.x, y: visible.minY + textContainerInset.height + lineHeight * (lines - 0.5)))
+        case .screenMiddle:
+            return index(nearest: NSPoint(x: textContainerOrigin.x, y: visible.midY))
+        case .screenBottom:
+            return index(nearest: NSPoint(x: textContainerOrigin.x, y: visible.maxY - lineHeight * (lines - 0.5)))
+        }
     }
 }

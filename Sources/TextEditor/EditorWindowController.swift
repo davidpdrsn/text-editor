@@ -71,6 +71,10 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate {
         textView.preview = preview
     }
 
+    func windowWillClose(_ notification: Notification) {
+        textView.stopVim()
+    }
+
     func textDidLoad() {
         guard let document = document as? TextDocument else { return }
         configurePreview(for: document)
@@ -83,7 +87,8 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate {
         super.synchronizeWindowTitleWithDocumentName()
         guard let document = document as? TextDocument else { return }
         if document.isMarkdown != (textView.preview != nil) {
-            textDidLoad()
+            configurePreview(for: document)
+            textView.restyle()
         } else {
             textView.preview?.documentDirectory = document.fileURL?.deletingLastPathComponent()
         }

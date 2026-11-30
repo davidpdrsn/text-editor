@@ -24,8 +24,8 @@ deps:
 build: deps
     swift build -c release {{ sdk_flags }}
 
-# Run the unit tests
-test: deps
+# Run the unit tests, or those matching a filter, such as `just test VimSession`
+test *filter: deps
     #!/usr/bin/env -u DEVELOPER_DIR -u SDKROOT zsh
     set -euo pipefail
     flags=()
@@ -40,11 +40,12 @@ test: deps
         -Xlinker -rpath -Xlinker "$frameworks"
       )
     fi
-    swift test "${flags[@]}"
+    filter=({{ if filter == "" { "" } else { "--filter " + filter } }})
+    swift test "${flags[@]}" "${filter[@]}"
 
 # Render a scenario to a PNG without showing a window, such as `just render markdown /tmp/a.png`
 render scenario out *flags: build
-    TEXT_EDITOR_GRAMMARS="$PWD/.deps" "$(swift build -c release --show-bin-path)/{{ binary }}" --render {{ scenario }} {{ out }} {{ flags }}
+    TEXT_EDITOR_GRAMMARS="$PWD/.deps" TEXT_EDITOR_NVIM="$PWD/.deps/nvim/bin/nvim" "$(swift build -c release --show-bin-path)/{{ binary }}" --render {{ scenario }} {{ out }} {{ flags }}
 
 # Render every scenario in light and dark mode into .build/renders
 renders: build
@@ -54,7 +55,7 @@ renders: build
     rm -rf .build/renders && mkdir -p .build/renders
     for scenario in $("$bin" --list-scenarios); do
       for appearance in light dark; do
-        TEXT_EDITOR_GRAMMARS="$PWD/.deps" "$bin" --render "$scenario" ".build/renders/$scenario-$appearance.png" --$appearance
+        TEXT_EDITOR_GRAMMARS="$PWD/.deps" TEXT_EDITOR_NVIM="$PWD/.deps/nvim/bin/nvim" "$bin" --render "$scenario" ".build/renders/$scenario-$appearance.png" --$appearance
       done
     done
     ls .build/renders
@@ -66,8 +67,10 @@ bundle: build
     cp "$(swift build -c release --show-bin-path)/{{ binary }}" "{{ bundle }}/Contents/MacOS/"
     cp Support/Info.plist "{{ bundle }}/Contents/"
     cp -RL .deps/grammars .deps/queries "{{ bundle }}/Contents/Resources/TreeSitter/"
+    cp -RL .deps/nvim "{{ bundle }}/Contents/Resources/"
     chmod -R u+w "{{ bundle }}"
     codesign --force --sign - "{{ bundle }}/Contents/Resources/TreeSitter/grammars/"*.dylib
+    codesign --force --sign - "{{ bundle }}/Contents/Resources/nvim/bin/nvim"
     codesign --force --sign - "{{ bundle }}"
 
 # Install into ~/Applications and launch it in the background

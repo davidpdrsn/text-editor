@@ -1,0 +1,306 @@
+@testable import EditorCore
+import Foundation
+import Testing
+
+/// A host whose display lines are the text's lines, with a fake clipboard.
+@MainActor
+private final class FakeHost: VimSessionHost {
+    let storage: NSMutableString
+    var continuesLists = true
+    var clipboard: String?
+    var finds: [Bool] = []
+    var changes = 0
+
+    init(_ text: String) {
+        storage = NSMutableString(string: text)
+    }
+
+    var text: NSString { storage }
+
+    func applyChange(in range: NSRange, with string: String) {
+        storage.replaceCharacters(in: range, with: string)
+        changes += 1
+    }
+
+    func vimStateDidChange() {}
+
+    func displayLineMove(from index: Int, by count: Int, x: Double) -> Int {
+        let lines = storage.components(separatedBy: "\n")
+        var line = storage.substring(to: index).components(separatedBy: "\n").count - 1
+        line = min(max(line + count, 0), lines.count - 1)
+        let start = lines.prefix(line).reduce(0) { $0 + ($1 as NSString).length + 1 }
+        return start + min(Int(x), max((lines[line] as NSString).length - 1, 0))
+    }
+
+    func x(of index: Int) -> Double {
+        let lineStart = storage.substring(to: index).components(separatedBy: "\n").last ?? ""
+        return Double((lineStart as NSString).length)
+    }
+
+    func scroll(_ command: ScrollCommand, count: Int, cursor: Int) -> Int? { nil }
+
+    func showFind(backward: Bool) { finds.append(backward) }
+}
+
+private let nvim = URL(fileURLWithPath: #filePath)
+    .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+    .appendingPathComponent(".deps/nvim/bin/nvim")
+
+/// Starts a session on `text`, sends `keys` and returns the host after
+/// Neovim is done.
+@MainActor
+private func run(_ text: String, _ keys: String...) async throws -> (FakeHost, VimSession) {
+    let host = FakeHost(text)
+    let session = try VimSession(executable: nvim, host: host)
+    for key in keys {
+        session.input(key)
+        await session.sync()
+    }
+    return (host, session)
+}
+
+@MainActor
+@Suite(.serialized) struct VimSessionTests {
+    @Test func editsComeBackAsText() async throws {
+        let (host, session) = try await run("hello world\nsecond line\n", "dw", "jx")
+        #expect(host.storage == "world\necond line\n")
+        #expect(session.mode == .normal)
+        #expect(session.cursor == 6)
+        session.stop()
+    }
+
+    @Test func dotRepeatsAChange() async throws {
+        let (host, session) = try await run("one two three", "ciwONE<Esc>", "w.", "w.")
+        #expect(host.storage == "ONE ONE ONE")
+        session.stop()
+    }
+
+    @Test func undoAndRedo() async throws {
+        let (host, session) = try await run("abc", "x", "x", "u")
+        #expect(host.storage == "c" || host.storage == "bc")
+        session.input("u")
+        await session.sync()
+        #expect(host.storage == "abc")
+        session.input("<C-r>")
+        await session.sync()
+        #expect(host.storage == "bc")
+        session.stop()
+    }
+
+    @Test func loadingIsNotUndoable() async throws {
+        let (host, session) = try await run("keep me", "u")
+        #expect(host.storage == "keep me")
+        session.stop()
+    }
+
+    @Test func typingInInsertMode() async throws {
+        let (host, session) = try await run("ab", "a")
+        #expect(session.mode == .insert)
+        session.type("<x>")
+        await session.sync()
+        #expect(host.storage == "a<x>b")
+        #expect(session.cursor == 4)
+        session.input("<Esc>")
+        await session.sync()
+        #expect(session.mode == .normal)
+        #expect(session.cursor == 3)
+        session.stop()
+    }
+
+    @Test func multibyteTextKeepsOffsetsRight() async throws {
+        let (host, session) = try await run("héllo 🎉 wörld\nnext", "$")
+        #expect(session.cursor == 13)
+        session.input("bx")
+        await session.sync()
+        #expect(host.storage == "héllo 🎉 örld\nnext")
+        session.input("0f🎉x")
+        await session.sync()
+        #expect(host.storage == "héllo  örld\nnext")
+        #expect(session.cursor == 6)
+        session.stop()
+    }
+
+    @Test func theFinalNewlineStays() async throws {
+        let (host, session) = try await run("a\nb\n", "Gdd")
+        #expect(host.storage == "a\n")
+        session.input("ggdd")
+        await session.sync()
+        #expect(host.storage == "\n")
+        session.stop()
+        let (plain, other) = try await run("a\nb", "Gdd")
+        #expect(plain.storage == "a")
+        other.stop()
+    }
+
+    @Test func linewiseYankPastesALine() async throws {
+        let (host, session) = try await run("first\nsecond", "yyjp")
+        #expect(host.clipboard == "first\n")
+        #expect(host.storage == "first\nsecond\nfirst")
+        session.stop()
+    }
+
+    @Test func pastesFromTheClipboard() async throws {
+        let host = FakeHost("ab")
+        host.clipboard = "XY"
+        let session = try VimSession(executable: nvim, host: host)
+        session.input("p")
+        await session.sync()
+        #expect(host.storage == "aXYb")
+        session.stop()
+    }
+
+    @Test func visualModesSelect() async throws {
+        let (host, session) = try await run("abc def\nghi jkl\nmno", "lvl")
+        #expect(session.mode == .visual(.character))
+        #expect(session.selection == [NSRange(location: 1, length: 2)])
+        session.input("<Esc>Vj")
+        await session.sync()
+        #expect(session.selection == [NSRange(location: 0, length: 16)])
+        session.input("<Esc>gg0l<C-v>jl")
+        await session.sync()
+        #expect(session.mode == .visual(.block))
+        #expect(session.selection == [NSRange(location: 1, length: 2), NSRange(location: 9, length: 2)])
+        session.input("d")
+        await session.sync()
+        #expect(host.storage == "a def\ng jkl\nmno")
+        session.stop()
+    }
+
+    @Test func jAndKAskTheHostForDisplayLines() async throws {
+        let (host, session) = try await run("abcdef\nab\nabcdef", "$j")
+        #expect(session.cursor == 8)
+        // The column carries over the short line.
+        session.input("j")
+        await session.sync()
+        #expect(session.cursor == 15)
+        #expect(host.storage == "abcdef\nab\nabcdef")
+        session.stop()
+    }
+
+    @Test func enterContinuesLists() async throws {
+        let (host, session) = try await run("- item", "A<CR>next<Esc>")
+        #expect(host.storage == "- item\n- next")
+        session.input("A<CR><CR>")
+        await session.sync()
+        #expect(host.storage == "- item\n- next\n")
+        session.stop()
+        let (numbered, other) = try await run("  1. one\n", "A<CR>two<Esc>")
+        #expect(numbered.storage == "  1. one\n  2. two\n")
+        other.input("o<Esc>")
+        await other.sync()
+        other.stop()
+        let (tasks, third) = try await run("- [x] done", "A<CR>todo<Esc>")
+        #expect(tasks.storage == "- [x] done\n- [ ] todo")
+        third.stop()
+    }
+
+    @Test func enterKeepsIndentationOutsideLists() async throws {
+        let (host, session) = try await run("    code", "A<CR>more<Esc>")
+        #expect(host.storage == "    code\n    more")
+        session.stop()
+    }
+
+    @Test func dotRepeatsAListContinuation() async throws {
+        let (host, session) = try await run("- a", "A<CR>b<Esc>", ".")
+        #expect(host.storage == "- a\n- b\n- b")
+        session.stop()
+    }
+
+    @Test func editsFromOutsideGoThroughNeovim() async throws {
+        let (host, session) = try await run("- [ ] task\nnext")
+        session.replace(NSRange(location: 3, length: 1), with: "x")
+        await session.sync()
+        #expect(host.storage == "- [x] task\nnext")
+        session.input("u")
+        await session.sync()
+        #expect(host.storage == "- [ ] task\nnext")
+        session.stop()
+    }
+
+    @Test func replacingSeveralRangesUndoesAsOne() async throws {
+        let (host, session) = try await run("a cat, a cat\nand a cat")
+        session.replace([
+            (NSRange(location: 2, length: 3), "dog"), (NSRange(location: 19, length: 3), "dog"),
+            (NSRange(location: 9, length: 3), "dog"),
+        ])
+        await session.sync()
+        #expect(host.storage == "a dog, a dog\nand a dog")
+        session.input("u")
+        await session.sync()
+        #expect(host.storage == "a cat, a cat\nand a cat")
+        session.stop()
+    }
+
+    @Test func clicksMoveTheCursorAndSelect() async throws {
+        let (host, session) = try await run("abc def\nghi")
+        defer { withExtendedLifetime(host) {} }
+        session.moveCursor(to: 9)
+        await session.sync()
+        #expect(session.cursor == 9)
+        session.select(NSRange(location: 4, length: 3))
+        await session.sync()
+        #expect(session.mode == .visual(.character))
+        #expect(session.selection == [NSRange(location: 4, length: 3)])
+        session.moveCursor(to: 1)
+        await session.sync()
+        #expect(session.mode == .normal)
+        #expect(session.cursor == 1)
+        session.stop()
+    }
+
+    @Test func aClickInTheMiddleOfACommandWaitsForIt() async throws {
+        let (host, session) = try await run("one\ntwo\nthree", "G")
+        // After g, Neovim answers no requests until the next key.
+        session.input("g")
+        session.moveCursor(to: 5)
+        session.input("g")
+        await session.sync()
+        #expect(session.cursor == 5)
+        #expect(host.storage == "one\ntwo\nthree")
+        session.stop()
+    }
+
+    @Test func slashOpensFindAndTheSearchRepeats() async throws {
+        let (host, session) = try await run("a cat, a cat, a dog", "/")
+        #expect(host.finds == [false])
+        session.setSearch("cat", forward: true)
+        // Neovim reads keys before requests sent earlier. A person leaves the
+        // find bar before pressing n.
+        await session.sync()
+        session.input("n")
+        await session.sync()
+        #expect(session.cursor == 2)
+        session.input("n")
+        await session.sync()
+        #expect(session.cursor == 9)
+        session.input("N")
+        await session.sync()
+        #expect(session.cursor == 2)
+        session.stop()
+    }
+
+    @Test func colonDoesNothing() async throws {
+        let (host, session) = try await run("text", ":", "x")
+        #expect(session.mode == .normal)
+        #expect(host.storage == "ext")
+        session.stop()
+    }
+
+    @Test func pasteInsertsInInsertMode() async throws {
+        let (host, session) = try await run("ab", "a")
+        session.paste("XY\nZ")
+        await session.sync()
+        #expect(host.storage == "aXY\nZb")
+        #expect(session.mode == .insert)
+        session.stop()
+    }
+}
+
+@Test func keysTranslateToNeovimNotation() {
+    #expect(VimKeys.notation(keyCode: 0, characters: "a", bareCharacters: "a", modifiers: []) == "a")
+    #expect(VimKeys.notation(keyCode: 0, characters: "<", bareCharacters: "<", modifiers: [.shift]) == "<lt>")
+    #expect(VimKeys.notation(keyCode: 53, characters: "\u{1b}", bareCharacters: "\u{1b}", modifiers: []) == "<Esc>")
+    #expect(VimKeys.notation(keyCode: 9, characters: "\u{16}", bareCharacters: "v", modifiers: [.control]) == "<C-v>")
+    #expect(VimKeys.notation(keyCode: 48, characters: "\t", bareCharacters: "\t", modifiers: [.shift]) == "<S-Tab>")
+    #expect(VimKeys.notation(keyCode: 0, characters: "å", bareCharacters: "a", modifiers: [.option]) == "å")
+}

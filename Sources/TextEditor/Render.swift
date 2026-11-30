@@ -48,7 +48,7 @@ enum Scenario: String, CaseIterable {
         case .headingActive: ""
         case .insertCursor: "2jA and more"
         case .visualSelection: "2jwvee"
-        case .visualBlock: "j<c-v>jjll"
+        case .visualBlock: "j<C-v>jjll"
         case .tableActive: "18Gw"
         case .find: "/"
         case .code: "G"
@@ -191,28 +191,27 @@ enum Render {
 
         window.orderBack(nil)
         window.makeFirstResponder(textView)
-        let keyStart = Date()
-        for key in parseKeys(scenario.keys) {
-            if !textView.engine.handle(key), case .char(let c) = key {
-                textView.insertText(String(c), replacementRange: textView.selectedRange())
-            }
-            textView.refresh()
+        textView.waitForVim()
+        guard let session = textView.session else {
+            FileHandle.standardError.write(Data("Neovim didn't start. Set TEXT_EDITOR_NVIM.\n".utf8))
+            exit(1)
         }
+        let keyStart = Date()
+        type(scenario.keys, into: textView)
+        textView.waitForVim()
         let typed = Date().timeIntervalSince(keyStart)
         if scenario == .large {
             print(String(format: "load %.1f ms, keys %.1f ms, %d characters", loaded * 1000, typed * 1000, storage.length))
             // Type on the third line, so every mark after it moves.
-            for key in parseKeys("ggjjA") {
-                textView.engine.handle(key)
-            }
-            textView.refresh()
+            type("ggjjA", into: textView)
+            textView.waitForVim()
+            // What a typed key ends in, without type's pause.
             let edit = Date()
             textView.insertText("x", replacementRange: textView.selectedRange())
-            textView.refresh()
+            textView.waitForVim()
             print(String(format: "type and restyle %.1f ms", Date().timeIntervalSince(edit) * 1000))
-            textView.engine.handle(.escape)
-            textView.engine.handle(.char("G"))
-            textView.refresh()
+            session.input("<Esc>G")
+            textView.waitForVim()
         }
 
         // Give images time to load and layout time to settle.
@@ -221,6 +220,51 @@ enum Render {
         textView.display()
         capture(window, to: output)
         exit(0)
+    }
+
+    /// Sends key events to the text view, as typing would: `<Esc>`, `<CR>`
+    /// and `<C-x>` among plain characters. The view's mode decides how a key
+    /// goes, so each key gives Neovim a moment to answer the one before.
+    /// Waiting for it properly would break a command in the middle, such
+    /// as `gg`.
+    private static func type(_ keys: String, into textView: EditorTextView) {
+        var rest = Substring(keys)
+        while let c = rest.first {
+            var characters = String(c)
+            var bare = String(c)
+            var keyCode: UInt16 = 0
+            var flags: NSEvent.ModifierFlags = []
+            if c == "<", let close = rest.firstIndex(of: ">") {
+                let name = rest[rest.index(after: rest.startIndex)..<close]
+                switch name {
+                case "Esc":
+                    (characters, bare, keyCode) = ("\u{1b}", "\u{1b}", 53)
+                case "CR":
+                    (characters, bare, keyCode) = ("\r", "\r", 36)
+                case _ where name.hasPrefix("C-") && name.count == 3:
+                    let letter = name.last!
+                    let control = Character(UnicodeScalar(letter.asciiValue! & 0x1f))
+                    (characters, bare, flags) = (String(control), String(letter), .control)
+                default:
+                    break
+                }
+                if characters != "<" {
+                    rest = rest[rest.index(after: close)...]
+                } else {
+                    rest = rest.dropFirst()
+                }
+            } else {
+                rest = rest.dropFirst()
+            }
+            guard
+                let event = NSEvent.keyEvent(
+                    with: .keyDown, location: .zero, modifierFlags: flags, timestamp: ProcessInfo.processInfo.systemUptime,
+                    windowNumber: textView.window?.windowNumber ?? 0, context: nil, characters: characters,
+                    charactersIgnoringModifiers: bare, isARepeat: false, keyCode: keyCode)
+            else { continue }
+            textView.keyDown(with: event)
+            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+        }
     }
 
     /// Draws the window's frame view, title bar included, into a PNG.
@@ -249,31 +293,5 @@ enum Render {
             let png = bitmap.representation(using: .png, properties: [:])
         else { return }
         try? png.write(to: url)
-    }
-
-    /// `<esc>`, `<cr>` and `<c-x>` among plain characters.
-    static func parseKeys(_ input: String) -> [Key] {
-        var keys: [Key] = []
-        var rest = Substring(input)
-        while let c = rest.first {
-            if c == "<", let close = rest.firstIndex(of: ">") {
-                let name = rest[rest.index(after: rest.startIndex)..<close]
-                let key: Key? =
-                    switch name {
-                    case "esc": .escape
-                    case "cr": .enter
-                    case _ where name.hasPrefix("c-"): name.last.map(Key.ctrl)
-                    default: nil
-                    }
-                if let key {
-                    keys.append(key)
-                    rest = rest[rest.index(after: close)...]
-                    continue
-                }
-            }
-            keys.append(.char(c))
-            rest = rest.dropFirst()
-        }
-        return keys
     }
 }

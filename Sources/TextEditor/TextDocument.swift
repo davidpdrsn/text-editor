@@ -10,11 +10,6 @@ final class TextDocument: NSDocument {
 
     override nonisolated class var autosavesInPlace: Bool { true }
 
-    override init() {
-        super.init()
-        undoManager?.groupsByEvent = false
-    }
-
     override func makeWindowControllers() {
         addWindowController(EditorWindowController(document: self))
     }

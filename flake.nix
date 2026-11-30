@@ -1,5 +1,5 @@
 {
-  description = "Text Editor: tree-sitter runtime and grammars";
+  description = "Text Editor: tree-sitter runtime and grammars, and Neovim";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
 
@@ -63,8 +63,18 @@
         name: [ "${grammars.${name}}/queries/highlights.scm" ]
       );
 
+      # Neovim runs the vim bindings. The official release links only system
+      # libraries, so the app bundle can carry it. Its tree-sitter parsers
+      # aren't needed.
+      neovim = pkgs.fetchzip {
+        url = "https://github.com/neovim/neovim/releases/download/v0.12.6/nvim-macos-arm64.tar.gz";
+        hash = "sha256-Dh42iSiWFshJYMX8l0/d8aLVYEraXXIB5IF1Rq4Uaog=";
+      };
+
       deps = pkgs.runCommand "text-editor-deps" { } ''
-        mkdir -p $out/grammars $out/queries
+        mkdir -p $out/grammars $out/queries $out/nvim/bin $out/nvim/share/nvim
+        cp ${neovim}/bin/nvim $out/nvim/bin/
+        cp -r ${neovim}/share/nvim/runtime $out/nvim/share/nvim/
         cp -r ${treeSitterStatic}/lib ${treeSitterStatic}/include $out/
         ${lib.concatStrings (
           lib.mapAttrsToList (name: drv: ''
