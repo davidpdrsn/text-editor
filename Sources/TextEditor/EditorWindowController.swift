@@ -14,7 +14,18 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate {
         configurePreview(for: document)
         textView.textDidLoad()
         window.makeFirstResponder(textView)
-        shouldCascadeWindows = true
+        Self.cascade(window)
+    }
+
+    /// Puts a new window below and to the right of the frontmost editor
+    /// window, as TextEdit does. The first window stays centered. Window
+    /// restoration sets the frame again afterwards for reopened windows.
+    private static func cascade(_ window: NSWindow) {
+        let editors = NSApp.orderedWindows.filter { $0 !== window && $0.windowController is EditorWindowController }
+        guard let previous = editors.first(where: { $0.isMainWindow }) ?? editors.first else { return }
+        // From the zero point, the previous window stays where it is and
+        // returns the point one step down and to the right of its corner.
+        window.cascadeTopLeft(from: previous.cascadeTopLeft(from: .zero))
     }
 
     required init?(coder: NSCoder) {
