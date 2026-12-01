@@ -25,7 +25,13 @@ private final class FakeHost: VimSessionHost {
         events.append("change")
     }
 
-    func vimStateDidChange() {}
+    weak var session: VimSession?
+    /// The cursor at each state change.
+    var cursors: [Int] = []
+
+    func vimStateDidChange() {
+        if let session { cursors.append(session.cursor) }
+    }
 
     func displayLineMove(from index: Int, by count: Int, x: Double) -> Int {
         let lines = storage.components(separatedBy: "\n")
@@ -448,6 +454,21 @@ private func run(_ host: FakeHost, _ keys: [String]) async throws -> (FakeHost, 
             let (host, session) = try await run(text, "3G6|", keys)
             #expect(session.cursor == 10, "\(keys)")
             withExtendedLifetime(host) { session.stop() }
+        }
+    }
+
+    @Test func yanksSendOnlyTheCursorTheyEndWith() async throws {
+        // A cursor from the middle of a yank, such as the start of the
+        // text in yae, would scroll the view there.
+        let text = "one\n\nalpha beta gamma\ndelta epsilon\nzeta eta\n\nlast line"
+        for keys in ["yae", "yap", "cpae", "y<Esc>"] {
+            let (host, session) = try await run(text, "3G6|")
+            host.session = session
+            host.cursors = []
+            session.input(keys)
+            await session.sync()
+            #expect(host.cursors.allSatisfy { $0 == 10 }, "\(keys): \(host.cursors)")
+            session.stop()
         }
     }
 

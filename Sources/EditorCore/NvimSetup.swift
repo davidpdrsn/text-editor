@@ -70,10 +70,27 @@ end
 function TextEditor.sendChanges()
   if #changes > 0 then TextEditor.state() end
 end
+
+-- Sends the state once the command that changed it is done, or waits for
+-- a key, such as after an operator. TextChanged and CursorMoved come
+-- then too, once no keys are left, but not while a mapping waits for a
+-- key, and not for a change of mode alone. A state sent at once from the
+-- middle of a command would show the app where the command passed
+-- through, such as the start of the text in yae, and scroll there.
+local stateScheduled = false
+local function scheduleState()
+  if stateScheduled then return end
+  stateScheduled = true
+  vim.schedule(function()
+    stateScheduled = false
+    TextEditor.state()
+  end)
+end
 api.nvim_create_autocmd(
-  { 'CursorMoved', 'CursorMovedI', 'ModeChanged', 'TextChanged', 'TextChangedI', 'TextChangedP' },
+  { 'CursorMoved', 'CursorMovedI', 'TextChanged', 'TextChangedI', 'TextChangedP' },
   { callback = TextEditor.state }
 )
+api.nvim_create_autocmd('ModeChanged', { callback = scheduleState })
 
 local function map(modes, lhs, rhs)
   vim.keymap.set(modes, lhs, rhs, { silent = true })
@@ -174,20 +191,10 @@ function TextEditor.select(row, col, toRow, toCol)
   api.nvim_feedkeys(api.nvim_replace_termcodes(keys, true, false, true), 'n', false)
 end
 
--- TextChanged and CursorMoved send the state once no keys are left, but
--- not while a mapping waits for a key. A scheduled state sends changes
--- they miss, once the command that made them is done or waits.
-local stateScheduled = false
 api.nvim_buf_attach(0, false, {
   on_lines = function(_, buf, _, first, last, lastNew)
     changes[#changes + 1] = { first, last, api.nvim_buf_get_lines(buf, first, lastNew, true) }
-    if not stateScheduled then
-      stateScheduled = true
-      vim.schedule(function()
-        stateScheduled = false
-        if #changes > 0 then TextEditor.state() end
-      end)
-    end
+    scheduleState()
   end,
 })
 
