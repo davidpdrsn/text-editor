@@ -276,16 +276,11 @@ public final class VimSession {
 
     private func notification(_ method: String, _ params: [MessagePackValue]) {
         switch method {
-        case "lines":
-            guard params.count == 3, let first = params[0].intValue, let last = params[1].intValue,
-                let lines = params[2].arrayValue, let host
-            else { return }
-            let edit = buffer.edit(
-                replacingLines: first, last, with: lines.compactMap(\.stringValue), in: host.text, index: index)
-            cachedIndex = nil
-            host.applyChange(in: edit.range, with: edit.replacement)
         case "state":
-            updateState(params)
+            // The changes and the cursor after them come together, so the
+            // host never shows the new text with the old cursor.
+            applyChanges(params.first?.arrayValue ?? [])
+            updateState(Array(params.dropFirst()))
         case "ping":
             if let id = params.first?.intValue {
                 pings.removeValue(forKey: id)?.resume()
@@ -361,6 +356,19 @@ public final class VimSession {
     private func position(_ offset: Int) -> MessagePackValue {
         let (line, column) = index.position(of: offset)
         return [.int(Int64(line)), .int(Int64(column))]
+    }
+
+    /// Each change is the lines first..<last that became new lines.
+    private func applyChanges(_ changes: [MessagePackValue]) {
+        for change in changes {
+            guard let change = change.arrayValue, change.count == 3, let first = change[0].intValue,
+                let last = change[1].intValue, let lines = change[2].arrayValue, let host
+            else { continue }
+            let edit = buffer.edit(
+                replacingLines: first, last, with: lines.compactMap(\.stringValue), in: host.text, index: index)
+            cachedIndex = nil
+            host.applyChange(in: edit.range, with: edit.replacement)
+        }
     }
 
     private func updateState(_ params: [MessagePackValue]) {

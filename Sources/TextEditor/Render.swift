@@ -23,6 +23,8 @@ enum Scenario: String, CaseIterable {
     case openLine = "open-line"
     case leapLines = "leap-lines"
     case uncovered
+    case openAbove = "open-above"
+    case typeInLine = "type-in-line"
     case leapPreview = "leap-preview"
     case leapLabels = "leap-labels"
 
@@ -61,6 +63,8 @@ enum Scenario: String, CaseIterable {
             "First line\nSecond line"
         case .newLastLine:
             "Only line\n"
+        case .openAbove, .typeInLine:
+            "## Baseline\nDoesn't become less useful as models improve.\nReview tooling is risky since models change.\n\nFocus on solving problems that last."
         case .openLine:
             "hi there\nhi there\nhi there\nfoo"
         case .leapLines:
@@ -90,6 +94,8 @@ enum Scenario: String, CaseIterable {
         case .openLine: "jo"
         case .leapLines: "lst"
         case .uncovered: "3jw"
+        case .openAbove: "jO"
+        case .typeInLine: "jjA and more words<Esc>bbhhjk"
         case .leapPreview: "se"
         case .leapLabels: "sen"
         }

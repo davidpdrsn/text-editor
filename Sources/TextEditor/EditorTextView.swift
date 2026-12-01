@@ -732,6 +732,13 @@ extension EditorTextView: @MainActor VimSessionHost {
 
     func applyChange(in range: NSRange, with string: String) {
         guard let storage = textStorage else { return }
+        // AppKit moves temporary attributes along with the text, so the
+        // character the block cursor showed inverted could move away from
+        // where updateCursor looks for it.
+        if let inverted = invertedCharacter {
+            layoutManager?.removeTemporaryAttribute(.foregroundColor, forCharacterRange: inverted)
+            invertedCharacter = nil
+        }
         applyingVim { storage.replaceCharacters(in: range, with: string) }
         (window?.windowController?.document as? NSDocument)?.updateChangeCount(.changeDone)
     }

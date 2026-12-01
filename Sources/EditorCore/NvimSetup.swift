@@ -47,13 +47,22 @@ vim.g.clipboard = {
   cache_enabled = 0,
 }
 
--- The mode and cursor, after every change. getpos('v') is the other end
--- of a visual selection. curswant is huge after $ in visual block mode.
+-- The changes to the buffer since the last state, each as the lines
+-- first..<last that became new lines. Neovim makes them in the middle of
+-- a command, before it moves the cursor, so they go to the app with the
+-- state after the command. Then the app never draws the new text with the
+-- old cursor.
+local changes = {}
+
+-- The changes, mode and cursor. getpos('v') is the other end of a visual
+-- selection. curswant is huge after $ in visual block mode.
 function TextEditor.state()
   local cursor = api.nvim_win_get_cursor(0)
   local v = vim.fn.getpos('v')
   local toEnd = vim.fn.winsaveview().curswant >= 2147483647
-  vim.rpcnotify(chan, 'state', api.nvim_get_mode().mode, cursor[1] - 1, cursor[2], v[2] - 1, v[3] - 1, toEnd)
+  local sent = changes
+  changes = {}
+  vim.rpcnotify(chan, 'state', sent, api.nvim_get_mode().mode, cursor[1] - 1, cursor[2], v[2] - 1, v[3] - 1, toEnd)
 end
 api.nvim_create_autocmd(
   { 'CursorMoved', 'CursorMovedI', 'ModeChanged', 'TextChanged', 'TextChangedI', 'TextChangedP' },
@@ -159,10 +168,20 @@ function TextEditor.select(row, col, toRow, toCol)
   api.nvim_feedkeys(api.nvim_replace_termcodes(keys, true, false, true), 'n', false)
 end
 
--- Every change to the buffer, as the lines first..<last that became new lines.
+-- TextChanged and CursorMoved send the state once no keys are left, but
+-- not while a mapping waits for a key. A scheduled state sends changes
+-- they miss, once the command that made them is done or waits.
+local stateScheduled = false
 api.nvim_buf_attach(0, false, {
   on_lines = function(_, buf, _, first, last, lastNew)
-    vim.rpcnotify(chan, 'lines', first, last, api.nvim_buf_get_lines(buf, first, lastNew, true))
+    changes[#changes + 1] = { first, last, api.nvim_buf_get_lines(buf, first, lastNew, true) }
+    if not stateScheduled then
+      stateScheduled = true
+      vim.schedule(function()
+        stateScheduled = false
+        if #changes > 0 then TextEditor.state() end
+      end)
+    end
   end,
 })
 
