@@ -84,22 +84,34 @@ api.nvim_create_autocmd('TextYankPost', {
     end
   end,
 })
--- Unlike TextYankPost, this may change the text and move the cursor.
+local function endYank()
+  local done = yank
+  yank = nil
+  if done.register then
+    if done.saved then vim.fn.setreg(done.register, done.saved) end
+    vim.fn.setreg('"', { points_to = done.unnamed })
+  end
+  if not done.lines then return end
+  if done.after then
+    done.after(done.lines[1], done.lines[2])
+  else
+    api.nvim_win_set_cursor(0, done.cursor)
+  end
+end
+-- The yank is over at the first return to normal mode after the text was
+-- yanked. Unlike TextYankPost, this may change the text and move the
+-- cursor. Text objects such as ae run normal! before the yank, which
+-- returns to normal mode for a moment.
 api.nvim_create_autocmd('ModeChanged', {
   callback = function()
-    if not yank or vim.v.event.new_mode ~= 'n' or vim.v.event.old_mode == 'n' then return end
-    local done = yank
-    yank = nil
-    if done.register then
-      if done.saved then vim.fn.setreg(done.register, done.saved) end
-      vim.fn.setreg('"', { points_to = done.unnamed })
-    end
-    if not done.lines then return end
-    if done.after then
-      done.after(done.lines[1], done.lines[2])
-    else
-      api.nvim_win_set_cursor(0, done.cursor)
-    end
+    if yank and yank.lines and vim.v.event.new_mode == 'n' and vim.v.event.old_mode ~= 'n' then endYank() end
+  end,
+})
+-- A yank that Esc ended before a motion is over once Neovim waits for a
+-- key.
+api.nvim_create_autocmd('SafeState', {
+  callback = function()
+    if yank then endYank() end
   end,
 })
 map({ 'n', 'x' }, 'y', function() return startYank() end, { expr = true })

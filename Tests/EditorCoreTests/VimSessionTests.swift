@@ -438,6 +438,19 @@ private func run(_ host: FakeHost, _ keys: [String]) async throws -> (FakeHost, 
         session.stop()
     }
 
+    @Test func yanksAndCopiesKeepTheCursor() async throws {
+        let text = "one\n\nalpha beta gamma\ndelta epsilon\nzeta eta\n\nlast line"
+        // 3G6| puts the cursor at offset 10, on line 3.
+        for keys in [
+            "yiw", "yap", "yb", "ygg", "yG", "y{", "yk", "yae", "yie", "\"ayb", "\"+yap",
+            "cpiw", "cpap", "cpb", "cpgg", "cpae", "2cP", "cp<Esc>", "y<Esc>",
+        ] {
+            let (host, session) = try await run(text, "3G6|", keys)
+            #expect(session.cursor == 10, "\(keys)")
+            withExtendedLifetime(host) { session.stop() }
+        }
+    }
+
     @Test func cpFlashesAndChangesDoNot() async throws {
         let (host, session) = try await run("æø two\nthree\nfour", "cpiwdwx")
         #expect(host.flashes == [["æø"]])
