@@ -252,7 +252,7 @@ enum Render {
         let storage = NSTextStorage(string: scenario.text)
         let textView = EditorTextView.make(storage: storage)
         textView.alwaysShowsCursor = true
-        let window = EditorWindowController.makeWindow(textView: textView)
+        let window = EditorWindowController.makeWindow(textView: textView, contentSize: NSSize(width: 860, height: 760))
         window.title = scenario.fileName
         window.hidesContentWhenCovered = false
         // A flash would be over before the capture.

@@ -32,10 +32,14 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate {
         fatalError("init(coder:) is not supported")
     }
 
+    /// The size of a new window. Render mode passes a larger one, so its
+    /// scenarios have room to show their text.
+    static let defaultContentSize = NSSize(width: 420, height: 384)
+
     /// The window, also for render mode.
-    static func makeWindow(textView: EditorTextView) -> EditorWindow {
+    static func makeWindow(textView: EditorTextView, contentSize: NSSize = defaultContentSize) -> EditorWindow {
         let window: EditorWindow = EditorWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 860, height: 760),
+            contentRect: NSRect(origin: .zero, size: contentSize),
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
             backing: .buffered, defer: false)
         window.titlebarAppearsTransparent = true
