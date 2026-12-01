@@ -20,6 +20,7 @@ enum Scenario: String, CaseIterable {
     case emptyTyped = "empty-typed"
     case appendLine = "append-line"
     case newLastLine = "new-last-line"
+    case openLine = "open-line"
     case leapPreview = "leap-preview"
     case leapLabels = "leap-labels"
 
@@ -57,6 +58,8 @@ enum Scenario: String, CaseIterable {
             "First line\nSecond line"
         case .newLastLine:
             "Only line\n"
+        case .openLine:
+            "hi there\nhi there\nhi there\nfoo"
         }
     }
 
@@ -79,6 +82,7 @@ enum Scenario: String, CaseIterable {
         case .emptyTyped: "iaskdjfk"
         case .appendLine: "jA"
         case .newLastLine: "Go"
+        case .openLine: "jo"
         case .leapPreview: "se"
         case .leapLabels: "sen"
         }

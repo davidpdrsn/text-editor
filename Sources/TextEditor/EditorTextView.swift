@@ -634,10 +634,15 @@ final class EditorTextView: NSTextView {
         if index < length {
             font = storage.attribute(.font, at: index, effectiveRange: nil) as? NSFont ?? Theme.body
             let glyph = layoutManager.glyphIndexForCharacter(at: index)
-            let line = layoutManager.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
+            var lineGlyphs = NSRange()
+            let line = layoutManager.lineFragmentRect(forGlyphAt: glyph, effectiveRange: &lineGlyphs)
             let location = layoutManager.location(forGlyphAt: glyph)
             x = line.minX + location.x
-            baseline = line.minY + location.y
+            // The newline of an empty line sits at the bottom of its line
+            // instead of on the baseline, so its baseline is where the
+            // font puts it, as on the extra line fragment.
+            baseline = lineGlyphs.location == glyph && isNewline(index)
+                ? line.minY + font.ascender : line.minY + location.y
             if !isNewline(index) {
                 let characters = (storage.string as NSString).rangeOfComposedCharacterSequence(at: index)
                 let glyphs = layoutManager.glyphRange(forCharacterRange: characters, actualCharacterRange: nil)
