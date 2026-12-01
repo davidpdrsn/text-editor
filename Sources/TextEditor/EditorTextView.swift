@@ -775,24 +775,41 @@ extension EditorTextView: @MainActor VimSessionHost {
         setNeedsDisplay(visibleRect)
     }
 
-    /// Each label covers its target's first character, as leap draws them.
-    /// A target in another group gets an empty tag.
+    private func nextCharacter(after offset: Int) -> Int {
+        guard let storage = textStorage, offset < storage.length else { return offset }
+        return NSMaxRange((storage.string as NSString).rangeOfComposedCharacterSequence(at: offset))
+    }
+
+    /// As leap's offset_labels: each match's two characters get a tint, and
+    /// its label covers the character after them, so the second character
+    /// stays readable while you type it. A match whose pair ends the line
+    /// has its label on the line's end, and a match on an empty line on
+    /// the line itself. A target in another group gets an empty tag.
     private func drawLeapLabels() {
         for target in leapLabels {
-            guard let box = characterBox(at: target.offset) else { continue }
+            guard let first = characterBox(at: target.offset) else { continue }
+            var after = nextCharacter(after: target.offset)
+            if !isNewline(after) {
+                after = nextCharacter(after: after)
+            }
+            var rect = first.rect
+            if let end = characterBox(at: after), end.rect.minY == first.rect.minY {
+                Theme.leapMatch.setFill()
+                NSRect(x: rect.minX, y: rect.minY, width: end.rect.minX - rect.minX, height: rect.height).fill()
+                rect = end.rect
+            }
             guard let label = target.label else {
                 Theme.leapOtherGroup.setFill()
-                NSBezierPath(roundedRect: box.rect, xRadius: 3, yRadius: 3).fill()
+                NSBezierPath(roundedRect: rect, xRadius: 3, yRadius: 3).fill()
                 continue
             }
             let text = NSAttributedString(
                 string: String(label),
                 attributes: [
-                    .font: NSFontManager.shared.convert(box.font, toHaveTrait: .boldFontMask),
+                    .font: NSFontManager.shared.convert(first.font, toHaveTrait: .boldFontMask),
                     .foregroundColor: Theme.leapLabelText,
                 ])
             let size = text.size()
-            var rect = box.rect
             rect.size.width = max(rect.width, size.width + 4)
             Theme.leapLabel.setFill()
             NSBezierPath(roundedRect: rect, xRadius: 3, yRadius: 3).fill()

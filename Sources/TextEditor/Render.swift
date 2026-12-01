@@ -21,13 +21,14 @@ enum Scenario: String, CaseIterable {
     case appendLine = "append-line"
     case newLastLine = "new-last-line"
     case openLine = "open-line"
+    case leapLines = "leap-lines"
     case leapPreview = "leap-preview"
     case leapLabels = "leap-labels"
 
     /// A leap waiting for its next key reads the key that waiting for
     /// Neovim sends, so these scenarios wait a fixed time instead.
     var waitsForVim: Bool {
-        self != .leapPreview && self != .leapLabels
+        self != .leapPreview && self != .leapLabels && self != .leapLines
     }
 
     var fileName: String {
@@ -60,6 +61,8 @@ enum Scenario: String, CaseIterable {
             "Only line\n"
         case .openLine:
             "hi there\nhi there\nhi there\nfoo"
+        case .leapLines:
+            "hi there\nhi there, this is the text\nhi there\nhi there\nfoo\nhi there\nhi there with something\nhi there\nhi there\nhi there\nlittle titles in it"
         }
     }
 
@@ -83,6 +86,7 @@ enum Scenario: String, CaseIterable {
         case .appendLine: "jA"
         case .newLastLine: "Go"
         case .openLine: "jo"
+        case .leapLines: "lst"
         case .leapPreview: "se"
         case .leapLabels: "sen"
         }
