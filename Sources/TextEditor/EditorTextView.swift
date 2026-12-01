@@ -35,6 +35,10 @@ final class EditorTextView: NSTextView {
     private var selectionMovedByFind = false
     private var findsBackward = false
     private var leapLabels: [LeapLabel] = []
+    /// The text that flashes after a yank or a put, and how long.
+    private var flashed: [NSRange] = []
+    private var flashGeneration = 0
+    static var flashDuration: TimeInterval = 0.2
 
     static func make(storage: NSTextStorage) -> EditorTextView {
         let layoutManager = EditorLayoutManager()
@@ -324,6 +328,13 @@ final class EditorTextView: NSTextView {
             return super.paste(sender)
         }
         session.paste(text)
+    }
+
+    override func copy(_ sender: Any?) {
+        super.copy(sender)
+        if session != nil {
+            flash(selectedRanges.map(\.rangeValue))
+        }
     }
 
     override func cut(_ sender: Any?) {
@@ -739,6 +750,7 @@ extension EditorTextView: @MainActor VimSessionHost {
             layoutManager?.removeTemporaryAttribute(.foregroundColor, forCharacterRange: inverted)
             invertedCharacter = nil
         }
+        endFlash()
         applyingVim { storage.replaceCharacters(in: range, with: string) }
         (window?.windowController?.document as? NSDocument)?.updateChangeCount(.changeDone)
     }
@@ -822,6 +834,29 @@ extension EditorTextView: @MainActor VimSessionHost {
             NSBezierPath(roundedRect: rect, xRadius: 3, yRadius: 3).fill()
             text.draw(at: NSPoint(x: rect.midX - size.width / 2, y: rect.minY + (rect.height - size.height) / 2))
         }
+    }
+
+    func flash(_ ranges: [NSRange]) {
+        guard let layoutManager, let length = textStorage?.length else { return }
+        endFlash()
+        flashed = ranges.filter { NSMaxRange($0) <= length }
+        for range in flashed {
+            layoutManager.addTemporaryAttribute(.backgroundColor, value: Theme.flash, forCharacterRange: range)
+        }
+        flashGeneration += 1
+        let generation = flashGeneration
+        guard Self.flashDuration.isFinite else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.flashDuration) { [weak self] in
+            guard let self, self.flashGeneration == generation else { return }
+            self.endFlash()
+        }
+    }
+
+    private func endFlash() {
+        for range in flashed {
+            layoutManager?.removeTemporaryAttribute(.backgroundColor, forCharacterRange: range)
+        }
+        flashed = []
     }
 
     func showFind(backward: Bool) {

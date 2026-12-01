@@ -64,6 +64,12 @@ function TextEditor.state()
   changes = {}
   vim.rpcnotify(chan, 'state', sent, api.nvim_get_mode().mode, cursor[1] - 1, cursor[2], v[2] - 1, v[3] - 1, toEnd)
 end
+
+-- Sends the changes the app doesn't have yet, before a notification
+-- about the text after them.
+function TextEditor.sendChanges()
+  if #changes > 0 then TextEditor.state() end
+end
 api.nvim_create_autocmd(
   { 'CursorMoved', 'CursorMovedI', 'ModeChanged', 'TextChanged', 'TextChangedI', 'TextChangedP' },
   { callback = TextEditor.state }

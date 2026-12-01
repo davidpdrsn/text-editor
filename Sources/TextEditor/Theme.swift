@@ -56,6 +56,7 @@ enum Theme {
     static let cursor = NSColor.systemRed
     static let leapLabel = NSColor.systemRed
     static let leapLabelText = NSColor.white
+    static let flash = NSColor.findHighlightColor.withAlphaComponent(0.5)
     static let leapMatch = NSColor.systemRed.withAlphaComponent(0.25)
     static let leapOtherGroup = NSColor.tertiaryLabelColor
     static let rule = NSColor.separatorColor

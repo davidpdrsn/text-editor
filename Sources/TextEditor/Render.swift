@@ -25,6 +25,7 @@ enum Scenario: String, CaseIterable {
     case uncovered
     case openAbove = "open-above"
     case typeInLine = "type-in-line"
+    case yankFlash = "yank-flash"
     case leapPreview = "leap-preview"
     case leapLabels = "leap-labels"
 
@@ -45,7 +46,7 @@ enum Scenario: String, CaseIterable {
     var text: String {
         switch self {
         case .overview, .headingActive, .insertCursor, .visualSelection, .tableActive, .find, .leapPreview, .leapLabels,
-            .uncovered:
+            .uncovered, .yankFlash:
             Fixtures.overview
         case .visualBlock:
             Fixtures.columns
@@ -95,6 +96,7 @@ enum Scenario: String, CaseIterable {
         case .leapLines: "lst"
         case .uncovered: "3jw"
         case .openAbove: "jO"
+        case .yankFlash: "2jwwyap"
         case .typeInLine: "jjA and more words<Esc>bbhhjk"
         case .leapPreview: "se"
         case .leapLabels: "sen"
@@ -219,6 +221,8 @@ enum Render {
         let window = EditorWindowController.makeWindow(textView: textView)
         window.title = scenario.fileName
         window.hidesContentWhenCovered = false
+        // A flash would be over before the capture.
+        EditorTextView.flashDuration = .infinity
         // On screen, so screencapture can read it, but below the wallpaper.
         window.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.desktopWindow)) - 1)
         window.ignoresMouseEvents = true

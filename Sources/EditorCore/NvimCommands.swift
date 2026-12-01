@@ -1,9 +1,11 @@
-/// The Lua for the commands the app adds to Neovim's: copying to and
-/// pasting from the system clipboard, the whole text as a text object,
-/// surroundings, repeating a change on each line, and leap's jumps.
+/// The Lua for the commands the app adds to Neovim's: yanked and put text
+/// that flashes, copying to and pasting from the system clipboard, the
+/// whole text as a text object, surroundings, repeating a change on each
+/// line, and leap's jumps.
 /// `VimSession` runs it after `nvimSetup`.
 let nvimCommands = #"""
 local api = vim.api
+local chan = TextEditor.chan
 
 local function map(modes, lhs, rhs, opts)
   vim.keymap.set(modes, lhs, rhs, vim.tbl_extend('force', { silent = true }, opts or {}))
@@ -34,46 +36,92 @@ local function regionParts(type)
   return parts
 end
 
--- A yank into a register that then puts the unnamed register back, and
--- the register too unless it keeps what was yanked. A yank doesn't
--- change what . repeats, so commands that take a motion without being a
--- change yank it. `after` gets the first and last line of the motion
--- once the yank is over.
+-- Each line's part of the text, as { row, from, to }, flashes for a
+-- moment, as yanked and put text does with yanky.nvim. The changes go to
+-- the app first, so it has the text that flashes.
+local function flashParts(parts)
+  local items = {}
+  for _, part in ipairs(parts) do
+    if part.to > part.from then items[#items + 1] = { part.row, part.from, part.to } end
+  end
+  TextEditor.sendChanges()
+  vim.rpcnotify(chan, 'flash', items)
+end
+
+-- The text between the '[ and '] marks flashes, by the type of register
+-- that was yanked or put.
+function TextEditor.flash(regtype)
+  local type = regtype:byte(1) == 22 and 'block' or regtype == 'V' and 'line' or 'char'
+  flashParts(regionParts(type))
+end
+
+-- A yank, from the key that starts it until the mode is normal again,
+-- also when Esc ends it before a motion. After it the cursor goes back
+-- to where it was, as with yanky.nvim, unless `after` takes over: it
+-- gets the first and last line of the yanked text. A yank into a
+-- register of the command's own puts the unnamed register back, and the
+-- register too unless it keeps what was yanked. A yank doesn't change
+-- what . repeats, so commands that take a motion without being a change
+-- yank it.
 local yank
-local function yankInto(register, keep, after)
-  yank = {
-    register = register,
-    saved = not keep and vim.fn.getreginfo(register) or nil,
-    unnamed = vim.fn.getreginfo('"').points_to,
-    after = after,
-  }
+local function startYank(register, keep, after)
+  yank = { cursor = api.nvim_win_get_cursor(0), after = after }
+  if not register then return 'y' end
+  yank.register = register
+  yank.saved = not keep and vim.fn.getreginfo(register) or nil
+  yank.unnamed = vim.fn.getreginfo('"').points_to
   return '"' .. register .. 'y'
 end
 api.nvim_create_autocmd('TextYankPost', {
   callback = function()
-    if yank and vim.v.event.regname == yank.register then
+    local event = vim.v.event
+    if yank and (not yank.register or event.regname == yank.register) then
       yank.lines = { vim.fn.line("'["), vim.fn.line("']") }
+    end
+    -- Deletes and changes are yanks too, which don't flash.
+    if event.operator == 'y' and not (yank and yank.after) then
+      TextEditor.flash(event.regtype)
     end
   end,
 })
--- The yank is over when the mode goes back to normal, also when Esc ends
--- it before a motion. Unlike TextYankPost, this may change the text.
+-- Unlike TextYankPost, this may change the text and move the cursor.
 api.nvim_create_autocmd('ModeChanged', {
   callback = function()
     if not yank or vim.v.event.new_mode ~= 'n' or vim.v.event.old_mode == 'n' then return end
     local done = yank
     yank = nil
-    if done.saved then vim.fn.setreg(done.register, done.saved) end
-    vim.fn.setreg('"', { points_to = done.unnamed })
-    if done.lines and done.after then done.after(done.lines[1], done.lines[2]) end
+    if done.register then
+      if done.saved then vim.fn.setreg(done.register, done.saved) end
+      vim.fn.setreg('"', { points_to = done.unnamed })
+    end
+    if not done.lines then return end
+    if done.after then
+      done.after(done.lines[1], done.lines[2])
+    else
+      api.nvim_win_set_cursor(0, done.cursor)
+    end
   end,
 })
+map({ 'n', 'x' }, 'y', function() return startYank() end, { expr = true })
+
+-- p, P, gp and gP flash what they put. The put itself is Neovim's, so
+-- . repeats it.
+local putRegister
+function TextEditor.flashPut()
+  TextEditor.flash(vim.fn.getregtype(putRegister))
+end
+for _, key in ipairs({ 'p', 'P', 'gp', 'gP' }) do
+  map({ 'n', 'x' }, key, function()
+    putRegister = vim.v.register
+    return key .. '<Cmd>lua TextEditor.flashPut()<CR>'
+  end, { expr = true })
+end
 
 -- cp{motion} and cp in visual mode copy to the system clipboard, and cP
 -- copies lines. p still puts what was yanked last, and . repeats the last
 -- change.
 local function copy()
-  return yankInto('+', true)
+  return startYank('+', true)
 end
 map({ 'n', 'x' }, 'cp', copy, { expr = true })
 map('n', 'cP', function() return copy() .. 'y' end, { expr = true })
@@ -95,25 +143,43 @@ end
 map({ 'n', 'x' }, 'cv', operator(function(type)
   local lines = clipboard()
   local parts = regionParts(type)
+  local put = {}
   if type == 'line' then
-    api.nvim_buf_set_lines(0, parts[1].row, parts[#parts].row + 1, true, clipboardLines())
+    lines = clipboardLines()
+    api.nvim_buf_set_lines(0, parts[1].row, parts[#parts].row + 1, true, lines)
     api.nvim_win_set_cursor(0, { parts[1].row + 1, 0 })
+    for i, line in ipairs(lines) do
+      put[i] = { row = parts[1].row + i - 1, from = 0, to = #line }
+    end
   elseif type == 'char' then
     local first, last = parts[1], parts[#parts]
     api.nvim_buf_set_text(0, first.row, first.from, last.row, last.to, lines)
     api.nvim_win_set_cursor(0, { first.row + 1, first.from })
+    for i, line in ipairs(lines) do
+      local from = i == 1 and first.from or 0
+      put[i] = { row = first.row + i - 1, from = from, to = from + #line }
+    end
   else
     -- Each line of the block gets the clipboard's text, as c does in
     -- visual block mode.
-    local text = { table.concat(lines, ' ') }
+    local text = table.concat(lines, ' ')
     for i = #parts, 1, -1 do
-      api.nvim_buf_set_text(0, parts[i].row, parts[i].from, parts[i].row, parts[i].to, text)
+      api.nvim_buf_set_text(0, parts[i].row, parts[i].from, parts[i].row, parts[i].to, { text })
+      put[i] = { row = parts[i].row, from = parts[i].from, to = parts[i].from + #text }
     end
     api.nvim_win_set_cursor(0, { parts[1].row + 1, parts[1].from })
   end
+  flashParts(put)
 end), { expr = true })
 map('n', 'cV', function()
-  api.nvim_put(clipboardLines(), 'l', true, true)
+  local lines = clipboardLines()
+  local row = api.nvim_win_get_cursor(0)[1]
+  api.nvim_put(lines, 'l', true, true)
+  local put = {}
+  for i, line in ipairs(lines) do
+    put[i] = { row = row + i - 1, from = 0, to = #line }
+  end
+  flashParts(put)
 end)
 
 -- ae is the whole text, and ie the same without blank lines at the start
@@ -340,7 +406,7 @@ local function repeatOnLines(first, last)
   vim.cmd(first .. ',' .. last .. 'normal .')
 end
 map('n', 'g.', function()
-  return yankInto('z', false, repeatOnLines)
+  return startYank('z', false, repeatOnLines)
 end, { expr = true })
 map('x', '.', function()
   local first, last = vim.fn.line('v'), vim.fn.line('.')
@@ -351,7 +417,6 @@ end)
 -- Leap, as in leap.nvim: s{char}{char} jumps forward to a pair of
 -- characters in view, S backward and gs both ways. The app draws the
 -- labels, since only it knows what's in view.
-local chan = TextEditor.chan
 local safeLabels = vim.split('sfnut/SFNLHMUGTZ?', '')
 local allLabels = vim.split('sfnjklhodweimbuyvrgtaqpcxz/SFNJKLHODWEIMBUYVRGTAQPCXZ?', '')
 -- Characters that match each other. End of line matches whitespace, so

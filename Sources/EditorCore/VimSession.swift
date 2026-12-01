@@ -50,6 +50,8 @@ public protocol VimSessionHost: AnyObject {
     var visibleRange: NSRange { get }
     /// Shows leap's labels over the text, or none.
     func showLeapLabels(_ labels: [LeapLabel])
+    /// Flashes text that was yanked or put.
+    func flash(_ ranges: [NSRange])
     /// Whether Enter continues markdown lists.
     var continuesLists: Bool { get }
     var clipboard: String? { get set }
@@ -187,6 +189,7 @@ public final class VimSession {
     /// insert mode, after it in normal mode, over the selection in visual.
     public func paste(_ text: String) {
         send("nvim_paste", [.string(text), false, -1])
+        send("nvim_exec_lua", ["TextEditor.flash('v')", []])
     }
 
     /// Moves the cursor, leaving visual mode.
@@ -287,6 +290,13 @@ public final class VimSession {
             }
         case "find":
             host?.showFind(backward: params.first?.boolValue ?? false)
+        case "flash":
+            let ranges = (params.first?.arrayValue ?? []).compactMap { item -> NSRange? in
+                guard let item = item.arrayValue?.compactMap(\.intValue), item.count == 3 else { return nil }
+                let start = index.offset(line: item[0], byteColumn: item[1])
+                return NSRange(location: start, length: index.offset(line: item[0], byteColumn: item[2]) - start)
+            }
+            host?.flash(ranges)
         case "leap":
             let labels = (params.first?.arrayValue ?? []).compactMap { item -> LeapLabel? in
                 guard let item = item.arrayValue, item.count == 3, let row = item[0].intValue,

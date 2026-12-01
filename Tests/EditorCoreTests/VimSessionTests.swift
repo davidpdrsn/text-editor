@@ -22,6 +22,7 @@ private final class FakeHost: VimSessionHost {
     func applyChange(in range: NSRange, with string: String) {
         storage.replaceCharacters(in: range, with: string)
         changes += 1
+        events.append("change")
     }
 
     func vimStateDidChange() {}
@@ -46,6 +47,17 @@ private final class FakeHost: VimSessionHost {
     var visibleRange: NSRange { NSRange(location: 0, length: storage.length) }
 
     func showLeapLabels(_ labels: [LeapLabel]) { leapLabels.append(labels) }
+
+    /// Every flash, as the flashed text.
+    var flashes: [[String]] = []
+
+    /// Changes and flashes, in the order they came.
+    var events: [String] = []
+
+    func flash(_ ranges: [NSRange]) {
+        flashes.append(ranges.map { storage.substring(with: $0) })
+        events.append("flash")
+    }
 }
 
 private let nvim = URL(fileURLWithPath: #filePath)
@@ -402,6 +414,67 @@ private func run(_ host: FakeHost, _ keys: [String]) async throws -> (FakeHost, 
         session.input("fy.")
         await session.sync()
         #expect(host.storage == "AB X Ab Y Ab z ab")
+        session.stop()
+    }
+
+    @Test func yanksFlashAndLeaveTheCursor() async throws {
+        let (host, session) = try await run("one two three\nfour five", "wlyiw")
+        #expect(host.flashes == [["two"]])
+        #expect(session.cursor == 5)
+        session.input("yy")
+        await session.sync()
+        #expect(host.flashes.last == ["one two three"])
+        session.input("vjy")
+        await session.sync()
+        #expect(host.flashes.last == ["wo three", "four f"])
+        #expect(session.cursor == 19)
+        #expect(session.mode == .normal)
+        session.input("gg0<C-v>jly")
+        await session.sync()
+        #expect(host.flashes.last == ["on", "fo"])
+        session.input("gg\"a2yy")
+        await session.sync()
+        #expect(host.flashes.last == ["one two three", "four five"])
+        session.stop()
+    }
+
+    @Test func cpFlashesAndChangesDoNot() async throws {
+        let (host, session) = try await run("æø two\nthree\nfour", "cpiwdwx")
+        #expect(host.flashes == [["æø"]])
+        session.input("jA!<Esc>jg.k")
+        await session.sync()
+        #expect(host.flashes.count == 1)
+        session.stop()
+    }
+
+    @Test func putsFlashAndRepeat() async throws {
+        let (host, session) = try await run("one two\nthree", "yiwP")
+        // The text comes before the flash of it.
+        #expect(host.events == ["flash", "change", "flash"])
+        #expect(host.flashes.last == ["one"])
+        #expect(host.storage == "oneone two\nthree")
+        session.input("jyy2p")
+        await session.sync()
+        #expect(host.flashes.last == ["three", "three"])
+        session.input(".")
+        await session.sync()
+        #expect(host.storage == "oneone two\nthree\nthree\nthree\nthree\nthree")
+        session.input("ggwviwp")
+        await session.sync()
+        #expect(host.flashes.last == ["three"])
+        session.stop()
+    }
+
+    @Test func clipboardPutsFlash() async throws {
+        let (host, session) = try await clipboardRun("one two", "XY", "wcviw")
+        #expect(host.flashes.last == ["XY"])
+        session.input("cV")
+        await session.sync()
+        #expect(host.flashes.last == ["XY"])
+        #expect(host.storage == "one XY\nXY")
+        session.paste("ab")
+        await session.sync()
+        #expect(host.flashes.last == ["ab"])
         session.stop()
     }
 
