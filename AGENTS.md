@@ -13,6 +13,8 @@ SDK variables and pass the flags AppKit needs.
 - `just render <scenario> <out.png> [--dark]` renders a scenario to a PNG
   without showing a window or taking focus. `just renders` renders all of
   them in light and dark mode into `.build/renders`.
+- `just screenshots` renders the README's screenshots into `Support`. Run it
+  after a change to how the app looks.
 - `just install` builds, bundles and signs the app, installs it into
   `~/Applications/Text Editor.app` and launches it in the background.
 - `just deps` links the flake's tree-sitter runtime, grammars, highlight

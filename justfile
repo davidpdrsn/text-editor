@@ -60,6 +60,15 @@ renders: build
     done
     ls .build/renders
 
+# Render the README's screenshots into Support
+screenshots: build
+    #!/usr/bin/env -u DEVELOPER_DIR -u SDKROOT zsh
+    set -euo pipefail
+    bin="$(swift build -c release --show-bin-path)/{{ binary }}"
+    for appearance in light dark; do
+      TEXT_EDITOR_GRAMMARS="$PWD/.deps" TEXT_EDITOR_NVIM="$PWD/.deps/nvim/bin/nvim" "$bin" --render readme "Support/screenshot-$appearance.png" --$appearance --framed
+    done
+
 # Render Support/AppIcon.svg into Support/AppIcon.icns
 icon:
     #!/usr/bin/env -u DEVELOPER_DIR -u SDKROOT zsh

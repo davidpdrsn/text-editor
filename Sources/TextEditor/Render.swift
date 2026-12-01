@@ -2,7 +2,7 @@ import AppKit
 import EditorCore
 
 /// A document and keys to type into it, rendered to a PNG with
-/// `TextEditor --render <scenario> <out.png> [--light|--dark]`.
+/// `TextEditor --render <scenario> <out.png> [--light|--dark] [--framed]`.
 enum Scenario: String, CaseIterable {
     case overview
     case headingActive = "heading-active"
@@ -29,6 +29,7 @@ enum Scenario: String, CaseIterable {
     case yankFlash = "yank-flash"
     case leapPreview = "leap-preview"
     case leapLabels = "leap-labels"
+    case readme
 
     /// A leap waiting for its next key reads the key that waiting for
     /// Neovim sends, so these scenarios wait a fixed time instead.
@@ -51,6 +52,8 @@ enum Scenario: String, CaseIterable {
             Fixtures.overview
         case .visualBlock:
             Fixtures.columns
+        case .readme:
+            Fixtures.readme
         case .code:
             Fixtures.code
         case .plainText:
@@ -101,6 +104,7 @@ enum Scenario: String, CaseIterable {
         case .typeInLine: "jjA and more words<Esc>bbhhjk"
         case .leapPreview: "se"
         case .leapLabels: "sen"
+        case .readme: "2j4w"
         }
     }
 }
@@ -141,6 +145,35 @@ enum Fixtures {
         ![A gradient](fixture.png)
 
         The end.
+        """
+
+    /// The screenshot in the README.
+    static let readme = """
+        # Trip to Japan
+
+        Flights are booked. Pack **light**, bring *good shoes* and read the [guide](https://example.com).
+
+        ## Before we go
+
+        - [x] Book the flights
+        - [x] Find a ryokan in Kyoto
+        - [ ] Reserve a table at the sushi bar
+        - [ ] Buy a 7 day rail pass
+
+        > The Shinkansen leaves on the minute, so be on the
+        > platform early.
+
+        | Day      | Plan              | Budget |
+        | :------- | :---------------- | -----: |
+        | Thursday | Shibuya, Shinjuku | ¥12000 |
+        | Friday   | Day trip to Nikko | ¥18000 |
+        | Saturday | Kyoto temples     | ¥9000  |
+
+        ```swift
+        let budgets = [12000, 18000, 9000]
+        let total = budgets.reduce(0, +)
+        print(total / budgets.count) // ¥13000 a day
+        ```
         """
 
     static let columns = """
@@ -202,7 +235,7 @@ enum Fixtures {
 enum Render {
     static func run(_ arguments: [String]) {
         guard arguments.count >= 2, let scenario = Scenario(rawValue: arguments[0]) else {
-            FileHandle.standardError.write(Data("usage: --render <scenario> <out.png> [--light|--dark]\n".utf8))
+            FileHandle.standardError.write(Data("usage: --render <scenario> <out.png> [--light|--dark] [--framed]\n".utf8))
             exit(2)
         }
         let output = URL(fileURLWithPath: arguments[1])
@@ -301,7 +334,7 @@ enum Render {
         RunLoop.main.run(until: Date().addingTimeInterval(1.5))
         textView.refresh()
         textView.display()
-        capture(window, to: output)
+        capture(window, to: output, framed: arguments.contains("--framed"))
         exit(0)
     }
 
@@ -352,18 +385,59 @@ enum Render {
 
     /// Draws the window's frame view, title bar included, into a PNG.
     /// Unlike screencapture this needs no Screen Recording permission.
-    private static func capture(_ window: NSWindow, to url: URL) {
+    /// Framed, it has rounded corners, a border and a shadow on a clear
+    /// margin, as a window on screen does.
+    private static func capture(_ window: NSWindow, to url: URL, framed: Bool) {
         guard let frameView = window.contentView?.superview else { exit(1) }
         let bounds = frameView.bounds
         guard let bitmap = frameView.bitmapImageRepForCachingDisplay(in: bounds) else { exit(1) }
         frameView.cacheDisplay(in: bounds, to: bitmap)
-        guard let png = bitmap.representation(using: .png, properties: [:]) else { exit(1) }
+        let image = framed ? frame(bitmap, dark: window.effectiveAppearance.name == .darkAqua) : bitmap
+        guard let png = image.representation(using: .png, properties: [:]) else { exit(1) }
         do {
             try png.write(to: url)
         } catch {
             FileHandle.standardError.write(Data("writing \(url.path) failed: \(error)\n".utf8))
             exit(1)
         }
+    }
+
+    private static func frame(_ bitmap: NSBitmapImageRep, dark: Bool) -> NSBitmapImageRep {
+        let scale = CGFloat(bitmap.pixelsWide) / bitmap.size.width
+        let margin = 48 * scale
+        let width = bitmap.pixelsWide + Int(2 * margin)
+        let height = bitmap.pixelsHigh + Int(2 * margin)
+        guard
+            let content = bitmap.cgImage,
+            let context = CGContext(
+                data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+        else { exit(1) }
+        let rect = CGRect(x: margin, y: margin, width: CGFloat(bitmap.pixelsWide), height: CGFloat(bitmap.pixelsHigh))
+        let path = CGPath(roundedRect: rect, cornerWidth: 16 * scale, cornerHeight: 16 * scale, transform: nil)
+
+        context.saveGState()
+        context.setShadow(
+            offset: CGSize(width: 0, height: -12 * scale), blur: 32 * scale,
+            color: CGColor(gray: 0, alpha: dark ? 0.5 : 0.25))
+        context.addPath(path)
+        context.setFillColor(CGColor(gray: dark ? 0 : 1, alpha: 1))
+        context.fillPath()
+        context.restoreGState()
+
+        context.saveGState()
+        context.addPath(path)
+        context.clip()
+        context.draw(content, in: rect)
+        context.restoreGState()
+
+        context.addPath(path)
+        context.setLineWidth(scale)
+        context.setStrokeColor(CGColor(gray: dark ? 1 : 0, alpha: dark ? 0.2 : 0.12))
+        context.strokePath()
+
+        guard let framed = context.makeImage() else { exit(1) }
+        return NSBitmapImageRep(cgImage: framed)
     }
 
     private static func writeFixtureImage(to url: URL) {
