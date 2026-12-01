@@ -20,6 +20,14 @@ enum Scenario: String, CaseIterable {
     case emptyTyped = "empty-typed"
     case appendLine = "append-line"
     case newLastLine = "new-last-line"
+    case leapPreview = "leap-preview"
+    case leapLabels = "leap-labels"
+
+    /// A leap waiting for its next key reads the key that waiting for
+    /// Neovim sends, so these scenarios wait a fixed time instead.
+    var waitsForVim: Bool {
+        self != .leapPreview && self != .leapLabels
+    }
 
     var fileName: String {
         switch self {
@@ -31,7 +39,7 @@ enum Scenario: String, CaseIterable {
 
     var text: String {
         switch self {
-        case .overview, .headingActive, .insertCursor, .visualSelection, .tableActive, .find:
+        case .overview, .headingActive, .insertCursor, .visualSelection, .tableActive, .find, .leapPreview, .leapLabels:
             Fixtures.overview
         case .visualBlock:
             Fixtures.columns
@@ -71,6 +79,8 @@ enum Scenario: String, CaseIterable {
         case .emptyTyped: "iaskdjfk"
         case .appendLine: "jA"
         case .newLastLine: "Go"
+        case .leapPreview: "se"
+        case .leapLabels: "sen"
         }
     }
 }
@@ -214,7 +224,12 @@ enum Render {
         }
         let keyStart = Date()
         type(scenario.keys, into: textView)
-        textView.waitForVim()
+        if scenario.waitsForVim {
+            textView.waitForVim()
+        } else {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+            textView.refresh()
+        }
         let typed = Date().timeIntervalSince(keyStart)
         if scenario == .large {
             print(String(format: "load %.1f ms, keys %.1f ms, %d characters", loaded * 1000, typed * 1000, storage.length))

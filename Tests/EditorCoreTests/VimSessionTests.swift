@@ -10,6 +10,8 @@ private final class FakeHost: VimSessionHost {
     var clipboard: String?
     var finds: [Bool] = []
     var changes = 0
+    /// Every set of leap labels shown, in order.
+    var leapLabels: [[LeapLabel]] = []
 
     init(_ text: String) {
         storage = NSMutableString(string: text)
@@ -40,6 +42,10 @@ private final class FakeHost: VimSessionHost {
     func scroll(_ command: ScrollCommand, count: Int, cursor: Int) -> Int? { nil }
 
     func showFind(backward: Bool) { finds.append(backward) }
+
+    var visibleRange: NSRange { NSRange(location: 0, length: storage.length) }
+
+    func showLeapLabels(_ labels: [LeapLabel]) { leapLabels.append(labels) }
 }
 
 private let nvim = URL(fileURLWithPath: #filePath)
@@ -72,7 +78,7 @@ private func run(_ host: FakeHost, _ keys: [String]) async throws -> (FakeHost, 
 }
 
 @MainActor
-@Suite(.serialized) struct VimSessionTests {
+@Suite(.serialized, .timeLimit(.minutes(1))) struct VimSessionTests {
     @Test func editsComeBackAsText() async throws {
         let (host, session) = try await run("hello world\nsecond line\n", "dw", "jx")
         #expect(host.storage == "world\necond line\n")
@@ -307,6 +313,95 @@ private func run(_ host: FakeHost, _ keys: [String]) async throws -> (FakeHost, 
         // Esc instead of a motion does nothing, and the registers stay.
         let (host, session) = try await run("a1\nb2", "yiwjxg.<Esc>p")
         #expect(host.storage == "a1\n2b")
+        session.stop()
+    }
+
+    // "ab x ab y ab z ab": the pairs start at 0, 5, 10 and 15.
+    private let pairs = "ab x ab y ab z ab"
+
+    @Test func leapJumpsToTheNearestAndLabelsTheRest() async throws {
+        // A leap waiting for a label would read the keys sync sends, so
+        // every leap here ends before a sync.
+        let (host, session) = try await run(pairs, "sab<Esc>")
+        #expect(session.cursor == 5)
+        #expect(host.leapLabels.dropLast().last == [LeapLabel(offset: 10, label: "s"), LeapLabel(offset: 15, label: "f")])
+        #expect(host.leapLabels.last == [])
+        session.stop()
+        let (labeled, other) = try await run(pairs, "sabf")
+        #expect(other.cursor == 15)
+        #expect(labeled.leapLabels.last == [])
+        other.stop()
+    }
+
+    @Test func aKeyAfterTheJumpIsACommand() async throws {
+        let (host, session) = try await run(pairs, "sabx")
+        #expect(host.storage == "ab x b y ab z ab")
+        session.stop()
+        let (_, escaped) = try await run(pairs, "sab<Esc>")
+        #expect(escaped.cursor == 5)
+        escaped.stop()
+    }
+
+    @Test func leapBackwardAndBothWays() async throws {
+        let (_, backward) = try await run(pairs, "$Sab<Esc>")
+        #expect(backward.cursor == 15)
+        backward.stop()
+        let (_, both) = try await run(pairs, "fygsab<Esc>")
+        #expect(both.cursor == 10)
+        both.stop()
+    }
+
+    @Test func enterMovesOnAndRepeatsTheSearch() async throws {
+        let (host, session) = try await run(pairs, "sab<CR><Esc>")
+        defer { withExtendedLifetime(host) {} }
+        #expect(session.cursor == 10)
+        session.input("s<CR>")
+        await session.sync()
+        #expect(session.cursor == 15)
+        session.stop()
+        let (_, shortcut) = try await run("one two", "st<CR>")
+        #expect(shortcut.cursor == 4)
+        shortcut.stop()
+    }
+
+    @Test func leapMatchesTheEndOfALineAndIgnoresCase() async throws {
+        let (_, end) = try await run("one\ntwo", "se ")
+        #expect(end.cursor == 2)
+        end.stop()
+        let (_, lower) = try await run("x AB", "sab")
+        #expect(lower.cursor == 2)
+        lower.stop()
+        let (_, upper) = try await run("x ab", "sAb")
+        #expect(upper.cursor == 0)
+        upper.stop()
+    }
+
+    @Test func leapPreviewsLabelsAfterTheFirstCharacter() async throws {
+        let (host, session) = try await run("ab ac ab ac", "sa<Esc>")
+        // The ac pairs: the nearest gets no label, since leap would jump
+        // there. The single ab after the cursor needs none.
+        #expect(host.leapLabels.first == [LeapLabel(offset: 9, label: "s")])
+        #expect(session.cursor == 0)
+        session.stop()
+    }
+
+    @Test func leapSwitchesGroups() async throws {
+        let text = String(repeating: "ab ", count: 60)
+        let (host, session) = try await run(text, "sab s")
+        // More targets than safe labels: no jump, and labels in groups.
+        let first = host.leapLabels[host.leapLabels.count - 3]
+        #expect(first.count == 59)
+        #expect(first.filter { $0.label == nil }.count == 5)
+        #expect(session.cursor == 165)
+        session.stop()
+    }
+
+    @Test func leapIsAnInclusiveMotionThatRepeats() async throws {
+        let (host, session) = try await run(pairs, "gUsabs")
+        #expect(host.storage == "AB X Ab y ab z ab")
+        session.input("fy.")
+        await session.sync()
+        #expect(host.storage == "AB X Ab Y Ab z ab")
         session.stop()
     }
 

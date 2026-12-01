@@ -46,9 +46,25 @@ public protocol VimSessionHost: AnyObject {
     func scroll(_ command: ScrollCommand, count: Int, cursor: Int) -> Int?
     /// Opens the find bar, for / and ?.
     func showFind(backward: Bool)
+    /// The characters in view.
+    var visibleRange: NSRange { get }
+    /// Shows leap's labels over the text, or none.
+    func showLeapLabels(_ labels: [LeapLabel])
     /// Whether Enter continues markdown lists.
     var continuesLists: Bool { get }
     var clipboard: String? { get set }
+}
+
+/// A target of a leap jump, labeled with the key that jumps there, or
+/// without a label when it's in another group of targets.
+public struct LeapLabel: Equatable, Sendable {
+    public let offset: Int
+    public let label: Character?
+
+    public init(offset: Int, label: Character?) {
+        self.offset = offset
+        self.label = label
+    }
 }
 
 public enum ScrollCommand: String, Sendable {
@@ -276,6 +292,14 @@ public final class VimSession {
             }
         case "find":
             host?.showFind(backward: params.first?.boolValue ?? false)
+        case "leap":
+            let labels = (params.first?.arrayValue ?? []).compactMap { item -> LeapLabel? in
+                guard let item = item.arrayValue, item.count == 3, let row = item[0].intValue,
+                    let column = item[1].intValue, let label = item[2].stringValue
+                else { return nil }
+                return LeapLabel(offset: index.offset(line: row, byteColumn: column), label: label.first)
+            }
+            host?.showLeapLabels(labels)
         case "clipboard_set":
             let lines = params.first?.arrayValue?.compactMap(\.stringValue) ?? []
             let type = params.count > 1 ? params[1].stringValue ?? "v" : "v"
@@ -306,6 +330,11 @@ public final class VimSession {
             }
             let from = index.offset(line: ints[1], byteColumn: ints[2])
             return host.scroll(command, count: ints[0], cursor: from).map(position) ?? .null
+        case "visible_lines":
+            let range = host.visibleRange
+            let first = index.position(of: range.location).line
+            let last = index.position(of: max(NSMaxRange(range) - 1, range.location)).line
+            return [.int(Int64(first)), .int(Int64(last))]
         case "list_continuation":
             guard host.continuesLists, let line = params.first?.stringValue, ints.count == 1,
                 let list = ListContinuation(line: line)

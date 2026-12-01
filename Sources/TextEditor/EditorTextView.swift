@@ -34,6 +34,7 @@ final class EditorTextView: NSTextView {
     /// cursor on the match.
     private var selectionMovedByFind = false
     private var findsBackward = false
+    private var leapLabels: [LeapLabel] = []
 
     static func make(storage: NSTextStorage) -> EditorTextView {
         let layoutManager = EditorLayoutManager()
@@ -567,6 +568,7 @@ final class EditorTextView: NSTextView {
         if cursorCharacter == nil {
             drawCursor()
         }
+        drawLeapLabels()
     }
 
     /// Called by the layout manager between the selection and the glyphs.
@@ -604,10 +606,26 @@ final class EditorTextView: NSTextView {
 
     /// The cursor's rectangle in view coordinates.
     func cursorRect() -> NSRect? {
-        guard showsCursor, let layoutManager, let textContainer, let storage = textStorage else { return nil }
+        guard showsCursor, let box = characterBox(at: cursorIndex) else { return nil }
+        let rect = box.rect
+        switch cursorShape {
+        case .block:
+            return rect
+        case .bar:
+            return NSRect(x: rect.minX, y: rect.minY, width: 2, height: rect.height)
+        case .underline:
+            return NSRect(x: rect.minX, y: rect.maxY - 2, width: rect.width, height: 2)
+        }
+    }
+
+    /// The box a block cursor at `index` covers, in view coordinates, and
+    /// the font there. At a newline or the end of the text it's as wide as
+    /// a typical character.
+    private func characterBox(at index: Int) -> (rect: NSRect, font: NSFont)? {
+        guard let layoutManager, let textContainer, let storage = textStorage else { return nil }
         let origin = textContainerOrigin
         let length = storage.length
-        let index = cursorIndex
+        let index = min(index, length)
         let font: NSFont
         var x: CGFloat
         var baseline: CGFloat
@@ -646,14 +664,7 @@ final class EditorTextView: NSTextView {
         let top = baseline - font.ascender
         let height = font.ascender - font.descender
         let characterWidth = max(width ?? font.pointSize * 0.55, 2)
-        switch cursorShape {
-        case .block:
-            return NSRect(x: origin.x + x, y: origin.y + top, width: characterWidth, height: height)
-        case .bar:
-            return NSRect(x: origin.x + x, y: origin.y + top, width: 2, height: height)
-        case .underline:
-            return NSRect(x: origin.x + x, y: origin.y + top + height - 2, width: characterWidth, height: 2)
-        }
+        return (NSRect(x: origin.x + x, y: origin.y + top, width: characterWidth, height: height), font)
     }
 
     private func drawCursor() {
@@ -743,6 +754,44 @@ extension EditorTextView: @MainActor VimSessionHost {
             if let newValue {
                 NSPasteboard.general.setString(newValue, forType: .string)
             }
+        }
+    }
+
+    var visibleRange: NSRange {
+        guard let layoutManager, let textContainer else { return NSRange() }
+        let rect = visibleRect.offsetBy(dx: -textContainerOrigin.x, dy: -textContainerOrigin.y)
+        let glyphs = layoutManager.glyphRange(forBoundingRect: rect, in: textContainer)
+        return layoutManager.characterRange(forGlyphRange: glyphs, actualGlyphRange: nil)
+    }
+
+    func showLeapLabels(_ labels: [LeapLabel]) {
+        guard labels != leapLabels else { return }
+        leapLabels = labels
+        setNeedsDisplay(visibleRect)
+    }
+
+    /// Each label covers its target's first character, as leap draws them.
+    /// A target in another group gets an empty tag.
+    private func drawLeapLabels() {
+        for target in leapLabels {
+            guard let box = characterBox(at: target.offset) else { continue }
+            guard let label = target.label else {
+                Theme.leapOtherGroup.setFill()
+                NSBezierPath(roundedRect: box.rect, xRadius: 3, yRadius: 3).fill()
+                continue
+            }
+            let text = NSAttributedString(
+                string: String(label),
+                attributes: [
+                    .font: NSFontManager.shared.convert(box.font, toHaveTrait: .boldFontMask),
+                    .foregroundColor: Theme.leapLabelText,
+                ])
+            let size = text.size()
+            var rect = box.rect
+            rect.size.width = max(rect.width, size.width + 4)
+            Theme.leapLabel.setFill()
+            NSBezierPath(roundedRect: rect, xRadius: 3, yRadius: 3).fill()
+            text.draw(at: NSPoint(x: rect.midX - size.width / 2, y: rect.minY + (rect.height - size.height) / 2))
         }
     }
 

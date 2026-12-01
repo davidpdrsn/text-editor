@@ -12,7 +12,7 @@ local chan
 for _, info in ipairs(api.nvim_list_chans()) do
   if info.stream == 'stdio' then chan = info.id end
 end
-TextEditor = {}
+TextEditor = { chan = chan }
 
 -- Load the text without making the load undoable.
 vim.bo.undolevels = -1

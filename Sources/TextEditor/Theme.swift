@@ -54,6 +54,9 @@ enum Theme {
     static let secondary = NSColor.secondaryLabelColor
     static let link = NSColor.linkColor
     static let cursor = NSColor.systemRed
+    static let leapLabel = NSColor.systemRed
+    static let leapLabelText = NSColor.white
+    static let leapOtherGroup = NSColor.tertiaryLabelColor
     static let rule = NSColor.separatorColor
     static let quoteBar = NSColor.quaternaryLabelColor
     static let checkbox = NSColor.controlAccentColor

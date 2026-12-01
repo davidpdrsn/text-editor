@@ -1,7 +1,7 @@
 /// The Lua for the commands the app adds to Neovim's: copying to and
 /// pasting from the system clipboard, the whole text as a text object,
-/// surroundings, and repeating a change on each line. `VimSession` runs it
-/// after `nvimSetup`.
+/// surroundings, repeating a change on each line, and leap's jumps.
+/// `VimSession` runs it after `nvimSetup`.
 let nvimCommands = #"""
 local api = vim.api
 
@@ -347,4 +347,289 @@ map('x', '.', function()
   vim.cmd('normal! \27')
   repeatOnLines(math.min(first, last), math.max(first, last))
 end)
+
+-- Leap, as in leap.nvim: s{char}{char} jumps forward to a pair of
+-- characters in view, S backward and gs both ways. The app draws the
+-- labels, since only it knows what's in view.
+local chan = TextEditor.chan
+local safeLabels = vim.split('sfnut/SFNLHMUGTZ?', '')
+local allLabels = vim.split('sfnjklhodweimbuyvrgtaqpcxz/SFNJKLHODWEIMBUYVRGTAQPCXZ?', '')
+-- Characters that match each other. End of line matches whitespace, so
+-- {char}<Space> reaches a line's last character and <Space><Space> an
+-- empty line.
+local classes = { ' \t\r\n', '([{', ')]}', '\'"`' }
+
+local function class(c)
+  if c == '' then return '' end
+  c = c:lower()
+  for _, members in ipairs(classes) do
+    if members:find(c, 1, true) then return members:sub(1, 1) end
+  end
+  return c
+end
+
+-- The first character follows 'smartcase': a capital letter matches only
+-- itself. The second always ignores case.
+local function matchesFirst(input, c)
+  if input ~= input:lower() then return c == input end
+  return class(c) == class(input)
+end
+
+-- Leap's default filter for labels shown after the first character: only
+-- matches at word boundaries.
+local function previewed(t)
+  if t.ch1:match('%s') then return false end
+  local delimiter = '[\1-\64\91-\96\123-\127]'
+  local ch2 = t.ch2 == '\n' and '' or t.ch2
+  return t.ch0 == '' or ch2 == '' or t.ch0:match(delimiter) or ch2:match(delimiter) or t.ch1:match(delimiter)
+end
+
+-- The pairs in view that start with c1, and when c2 is given end with it,
+-- nearest first. A target is a pair's first character.
+local function findTargets(direction, c1, c2)
+  local lines = vim.rpcrequest(chan, 'visible_lines')
+  local first, last = lines[1], lines[2]
+  local cursor = api.nvim_win_get_cursor(0)
+  local crow, ccol = cursor[1] - 1, cursor[2]
+  local cchar = vim.fn.charidx(api.nvim_get_current_line(), ccol)
+  local targets = {}
+  for i, line in ipairs(api.nvim_buf_get_lines(0, first, last + 1, false)) do
+    local row = first + i - 1
+    local starts = vim.str_utf_pos(line)
+    local chars = {}
+    for k, start in ipairs(starts) do
+      chars[k] = line:sub(start, (starts[k + 1] or #line + 1) - 1)
+    end
+    if #chars == 0 then chars = { '\n' } starts = { 1 } end
+    for k, ch1 in ipairs(chars) do
+      local ch0, ch2 = chars[k - 1] or '', chars[k + 1] or '\n'
+      local after = row > crow or (row == crow and starts[k] - 1 > ccol)
+      local before = row < crow or (row == crow and starts[k] - 1 < ccol)
+      local inDirection = (direction == 'forward' and after) or (direction == 'backward' and before)
+        or (direction == 'both' and (after or before))
+      -- A run of the same character, such as ====, matches only at its start.
+      local insideRun = class(ch0) == class(ch1) and class(ch1) == class(ch2)
+      if inDirection and not insideRun and matchesFirst(c1, ch1) and (not c2 or class(ch2) == class(c2)) then
+        targets[#targets + 1] = {
+          row = row, col = starts[k] - 1, ch0 = ch0, ch1 = ch1, ch2 = ch2,
+          drow = row - crow, dchar = (k - 1) - cchar,
+        }
+      end
+    end
+  end
+  local function rank(t)
+    if t.drow == 0 then return t.dchar > 0 and t.dchar or 1e6 - t.dchar end
+    return 2e6 + math.sqrt(t.drow * t.drow * 4 + t.dchar * t.dchar)
+  end
+  table.sort(targets, function(a, b)
+    if direction == 'forward' then return a.row < b.row or (a.row == b.row and a.col < b.col) end
+    if direction == 'backward' then return a.row > b.row or (a.row == b.row and a.col > b.col) end
+    return rank(a) < rank(b)
+  end)
+  return targets
+end
+
+-- Gives targets labels and groups. When the safe labels cover all but the
+-- nearest, the cursor jumps to the nearest at once, and the others get safe
+-- labels. Operator-pending mode never jumps before a label.
+local function labelTargets(targets, operatorPending)
+  local autojump = not operatorPending and #targets - 1 <= #safeLabels
+  local labels = autojump and safeLabels or allLabels
+  local start = autojump and 2 or 1
+  for i, t in ipairs(targets) do
+    if i >= start then
+      local n = i - start
+      t.label, t.group = labels[n % #labels + 1], math.floor(n / #labels) + 1
+    else
+      t.label, t.group = nil, nil
+    end
+  end
+  return autojump
+end
+
+-- Sends the labels to the app: the current group's, and an empty label for
+-- each target in another group.
+local function showLabels(targets, group, filter)
+  local items = {}
+  for _, t in ipairs(targets) do
+    if t.label and (not filter or filter(t)) then
+      items[#items + 1] = { t.row, t.col, t.group == group and t.label or '' }
+    end
+  end
+  vim.rpcnotify(chan, 'leap', items)
+end
+
+-- After the first character, the labels each second character would give.
+local function preview(candidates, operatorPending)
+  local buckets, order = {}, {}
+  for _, t in ipairs(candidates) do
+    local key = class(t.ch2)
+    if not buckets[key] then buckets[key] = {} order[#order + 1] = key end
+    table.insert(buckets[key], t)
+  end
+  for _, key in ipairs(order) do
+    if #buckets[key] > 1 then labelTargets(buckets[key], operatorPending) end
+  end
+  showLabels(candidates, 1, previewed)
+end
+
+local function isChar(c)
+  return c ~= '' and c ~= '\27' and c:byte(1) ~= 0x80 and vim.fn.strchars(c) == 1
+end
+
+local lastSearch
+local backspace = vim.keycode('<BS>')
+
+-- Reads the search and picks a target, moving the cursor through `move`
+-- on the way where one is given. Returns the targets, the picked one's
+-- index and the search, or nothing.
+local function pick(direction, move)
+  local count = vim.v.count
+  local operatorPending = not move
+  local c1 = vim.fn.getcharstr()
+  local targets, c2
+  local index, traversing
+  if c1 == '\r' then
+    -- Enter right away repeats the last search.
+    if not lastSearch then return end
+    c1, c2 = lastSearch[1], lastSearch[2]
+    targets = findTargets(direction, c1, c2)
+    traversing = true
+  else
+    if not isChar(c1) then return end
+    targets = findTargets(direction, c1)
+    if #targets == 0 then return end
+    preview(targets, operatorPending)
+    local input = vim.fn.getcharstr()
+    if input == '\r' then
+      -- {char}<Enter> takes the nearest match of the first character.
+      traversing = true
+    elseif isChar(input) then
+      c2 = input
+      local matching = {}
+      for _, t in ipairs(targets) do
+        if class(t.ch2) == class(c2) then matching[#matching + 1] = t end
+      end
+      targets = matching
+    else
+      vim.rpcnotify(chan, 'leap', {})
+      return
+    end
+    lastSearch = { c1, c2 }
+  end
+  if #targets == 0 then
+    vim.rpcnotify(chan, 'leap', {})
+    return
+  end
+  if count > 0 then
+    vim.rpcnotify(chan, 'leap', {})
+    if not targets[count] then return end
+    if move then move(targets[count]) end
+    return targets, count, c1, c2
+  end
+  if #targets == 1 or (traversing and operatorPending) then
+    vim.rpcnotify(chan, 'leap', {})
+    if move then move(targets[1]) end
+    return targets, 1, c1, c2
+  end
+  if traversing then
+    index = 1
+    move(targets[1])
+  elseif labelTargets(targets, operatorPending) then
+    index = 1
+    move(targets[1])
+  end
+  local group, groups = 1, 1
+  for _, t in ipairs(targets) do groups = math.max(groups, t.group or 1) end
+  while true do
+    showLabels(traversing and {} or targets, group)
+    local key = vim.fn.getcharstr()
+    if key == '\27' then
+      break
+    elseif key == '\r' and operatorPending then
+      index = 1
+      break
+    elseif key == '\r' then
+      -- Enter moves on to the next target, and Backspace back.
+      traversing = true
+      index = math.min((index or 0) + 1, #targets)
+      move(targets[index])
+    elseif key == backspace and traversing then
+      index = math.max(index - 1, 1)
+      move(targets[index])
+    elseif key == backspace and group > 1 then
+      group = group - 1
+    elseif key == ' ' and not traversing and group < groups then
+      group = group + 1
+    else
+      local picked
+      for i, t in ipairs(targets) do
+        if not traversing and t.group == group and t.label == key then picked = i end
+      end
+      if picked then
+        index = picked
+        if move then move(targets[picked]) end
+      elseif index and move then
+        -- After a jump, any other key is a command, such as a motion.
+        api.nvim_feedkeys(key, 'it', false)
+      elseif operatorPending then
+        index = nil
+      end
+      break
+    end
+  end
+  vim.rpcnotify(chan, 'leap', {})
+  if operatorPending and not index then return end
+  return targets, index, c1, c2
+end
+
+local function leapTo(direction)
+  return function()
+    local jumped = false
+    pick(direction, function(t)
+      if not jumped and api.nvim_get_mode().mode == 'n' then vim.cmd("normal! m'") end
+      jumped = true
+      api.nvim_win_set_cursor(0, { t.row + 1, t.col })
+      TextEditor.state()
+    end)
+  end
+end
+
+-- In operator-pending mode the jump is a <Cmd> motion, so . repeats it as
+-- the same search and the same nth target from wherever the cursor is.
+local motions = {}
+function TextEditor.leapMotion(id)
+  local motion = motions[id]
+  local t = findTargets(motion.direction, motion.c1, motion.c2)[motion.index]
+  if not t then return end
+  local cursor = api.nvim_win_get_cursor(0)
+  local forward = t.row > cursor[1] - 1 or (t.row == cursor[1] - 1 and t.col > cursor[2])
+  api.nvim_win_set_cursor(0, { t.row + 1, t.col })
+  -- Setting the cursor is an exclusive motion. A forward leap includes its
+  -- target, so the motion goes one character further.
+  if forward and api.nvim_get_mode().mode == 'no' then
+    if vim.fn.search('\\_.', 'W') == 0 then
+      local saved = vim.o.virtualedit
+      vim.o.virtualedit = 'onemore'
+      vim.cmd('normal! l')
+      api.nvim_create_autocmd('CursorMoved', { once = true, callback = function() vim.o.virtualedit = saved end })
+    end
+  end
+end
+
+local function leapMotion(direction)
+  return function()
+    local targets, index, c1, c2 = pick(direction, nil)
+    if not targets then return '<Esc>' end
+    motions[#motions + 1] = { direction = direction, c1 = c1, c2 = c2, index = index }
+    return '<Cmd>lua TextEditor.leapMotion(' .. #motions .. ')<CR>'
+  end
+end
+
+map({ 'n', 'x' }, 's', leapTo('forward'))
+map('n', 'S', leapTo('backward'))
+map({ 'n', 'x' }, 'gs', leapTo('both'))
+map('o', 's', leapMotion('forward'), { expr = true })
+map('o', 'S', leapMotion('backward'), { expr = true })
+map('o', 'gs', leapMotion('both'), { expr = true })
 """#
