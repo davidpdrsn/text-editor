@@ -1,6 +1,7 @@
 /// The Lua for the commands the app adds to Neovim's: copying to and
-/// pasting from the system clipboard, and the whole text as a text object.
-/// `VimSession` runs it after `nvimSetup`.
+/// pasting from the system clipboard, the whole text as a text object,
+/// surroundings, and repeating a change on each line. `VimSession` runs it
+/// after `nvimSetup`.
 let nvimCommands = #"""
 local api = vim.api
 
@@ -33,23 +34,47 @@ local function regionParts(type)
   return parts
 end
 
--- cp{motion} and cp in visual mode copy to the system clipboard, and cP
--- copies lines. They leave the unnamed register as it was, so p still
--- puts what was yanked last. Copying changes nothing, so `.` still
--- repeats the last change.
-local unnamed
-local function copy()
-  unnamed = { vim.fn.getreg('"', 1, true), vim.fn.getregtype('"') }
-  return '"+y'
+-- A yank into a register that then puts the unnamed register back, and
+-- the register too unless it keeps what was yanked. A yank doesn't
+-- change what . repeats, so commands that take a motion without being a
+-- change yank it. `after` gets the first and last line of the motion
+-- once the yank is over.
+local yank
+local function yankInto(register, keep, after)
+  yank = {
+    register = register,
+    saved = not keep and vim.fn.getreginfo(register) or nil,
+    unnamed = vim.fn.getreginfo('"').points_to,
+    after = after,
+  }
+  return '"' .. register .. 'y'
 end
 api.nvim_create_autocmd('TextYankPost', {
   callback = function()
-    if unnamed and vim.v.event.regname == '+' then
-      vim.fn.setreg('"', unnamed[1], unnamed[2])
-      unnamed = nil
+    if yank and vim.v.event.regname == yank.register then
+      yank.lines = { vim.fn.line("'["), vim.fn.line("']") }
     end
   end,
 })
+-- The yank is over when the mode goes back to normal, also when Esc ends
+-- it before a motion. Unlike TextYankPost, this may change the text.
+api.nvim_create_autocmd('ModeChanged', {
+  callback = function()
+    if not yank or vim.v.event.new_mode ~= 'n' or vim.v.event.old_mode == 'n' then return end
+    local done = yank
+    yank = nil
+    if done.saved then vim.fn.setreg(done.register, done.saved) end
+    vim.fn.setreg('"', { points_to = done.unnamed })
+    if done.lines and done.after then done.after(done.lines[1], done.lines[2]) end
+  end,
+})
+
+-- cp{motion} and cp in visual mode copy to the system clipboard, and cP
+-- copies lines. p still puts what was yanked last, and . repeats the last
+-- change.
+local function copy()
+  return yankInto('+', true)
+end
 map({ 'n', 'x' }, 'cp', copy, { expr = true })
 map('n', 'cP', function() return copy() .. 'y' end, { expr = true })
 
@@ -111,5 +136,215 @@ map({ 'o', 'x' }, 'ie', function()
   while first < last and lines[first] == '' do first = first + 1 end
   while last > first and lines[last] == '' do last = last - 1 end
   selectLines(first, last)
+end)
+
+-- Surroundings, as in vim-surround: ys{motion}{char}, yss{char} for the
+-- line and S{char} in visual mode add them, ds{char} deletes them and
+-- cs{old}{new} changes them. Tags and functions, which need a prompt,
+-- aren't there.
+
+-- Reads a character the user types, or nil for Esc or a special key.
+local function readChar()
+  local c = vim.fn.getcharstr()
+  if c == '\27' or c:byte(1) == 0x80 or vim.fn.strchars(c) ~= 1 then
+    return nil
+  end
+  return c
+end
+
+-- An operator that reads characters after its motion, the first time it
+-- runs. `.` repeats it with the same characters.
+local function operatorReading(count, fn)
+  return function()
+    local chars
+    return operator(function(type)
+      if not chars then
+        local read = {}
+        for i = 1, count do
+          read[i] = readChar()
+          if not read[i] then return end
+        end
+        chars = read
+      end
+      fn(type, unpack(chars))
+    end)()
+  end
+end
+
+local closing = { b = ')', ['('] = ')', B = '}', ['{'] = '}', r = ']', ['['] = ']', a = '>', ['<'] = '>' }
+local opening = { [')'] = '(', ['}'] = '{', [']'] = '[', ['>'] = '<' }
+
+-- The text a replacement character puts before and after.
+local function surrounding(c)
+  if c == 's' then return ' ', '' end
+  local close = closing[c] or c
+  if opening[close] then
+    if c == '(' or c == '{' or c == '[' then
+      return c .. ' ', ' ' .. close
+    end
+    return opening[close], close
+  end
+  if c:match('%a') or c == '<' then return nil end
+  return c, c
+end
+
+local function setText(range, text)
+  api.nvim_buf_set_text(0, range.row, range.from, range.row, range.to, { text })
+end
+
+-- The positions of a selection Neovim's own text object makes, such as
+-- a( or at, from the cursor. The '< and '> marks stay as they were.
+local function textObject(object, count)
+  local cursor = api.nvim_win_get_cursor(0)
+  local marks = { vim.fn.getpos("'<"), vim.fn.getpos("'>") }
+  vim.cmd('normal! v' .. count .. object .. '\27')
+  local first, last = vim.fn.getpos("'<"), vim.fn.getpos("'>")
+  vim.fn.setpos("'<", marks[1])
+  vim.fn.setpos("'>", marks[2])
+  api.nvim_win_set_cursor(0, cursor)
+  return { row = first[2] - 1, col = first[3] - 1 }, { row = last[2] - 1, col = last[3] - 1 }
+end
+
+local function charAt(position)
+  local line = api.nvim_buf_get_lines(0, position.row, position.row + 1, true)[1]
+  return line:sub(position.col + 1, position.col + 1)
+end
+
+-- The surroundings a target character names around the cursor, as the
+-- range of the opening and of the closing text, or nil.
+local function findSurrounding(target, count)
+  local close = closing[target] or target
+  if opening[close] then
+    local first, last = textObject('a' .. close, count)
+    if (first.row == last.row and first.col == last.col)
+      or charAt(first) ~= opening[close] or charAt(last) ~= close then
+      return nil
+    end
+    local open = { row = first.row, from = first.col, to = first.col + 1 }
+    local shut = { row = last.row, from = last.col, to = last.col + 1 }
+    if target == '(' or target == '{' or target == '[' or target == '<' then
+      -- The opening character also takes the whitespace inside.
+      local openLine = api.nvim_buf_get_lines(0, open.row, open.row + 1, true)[1]
+      local shutLine = api.nvim_buf_get_lines(0, shut.row, shut.row + 1, true)[1]
+      local limit = open.row == shut.row and shut.from or #openLine
+      while open.to < limit and openLine:sub(open.to + 1, open.to + 1):match('%s') do
+        open.to = open.to + 1
+      end
+      local floor = open.row == shut.row and open.to or 0
+      while shut.from > floor and shutLine:sub(shut.from, shut.from):match('%s') do
+        shut.from = shut.from - 1
+      end
+    end
+    return open, shut
+  end
+  if target == 't' then
+    local first, last = textObject('at', count)
+    if first.row == last.row and first.col == last.col then return nil end
+    if charAt(first) ~= '<' or charAt(last) ~= '>' then return nil end
+    local openLine = api.nvim_buf_get_lines(0, first.row, first.row + 1, true)[1]
+    local shutLine = api.nvim_buf_get_lines(0, last.row, last.row + 1, true)[1]
+    local openEnd = openLine:find('>', first.col + 1, true)
+    local shutStart = shutLine:sub(1, last.col + 1):match('.*()<')
+    if not openEnd or not shutStart then return nil end
+    return { row = first.row, from = first.col, to = openEnd },
+      { row = last.row, from = shutStart - 1, to = last.col + 1 }
+  end
+  if target:match('[%w%s]') then return nil end
+  -- Any other character, such as a quote or *, surrounds the cursor on
+  -- its line. On one of them, which it is counts from the line's start.
+  local row, col = unpack(api.nvim_win_get_cursor(0))
+  local line = api.nvim_get_current_line()
+  local positions = {}
+  local from = 1
+  while true do
+    local at = line:find(target, from, true)
+    if not at then break end
+    positions[#positions + 1] = at - 1
+    from = at + #target
+  end
+  local before, after
+  for i, at in ipairs(positions) do
+    if at == col then
+      if i % 2 == 1 then before, after = at, positions[i + 1] else before, after = positions[i - 1], at end
+      break
+    elseif at < col then
+      before = at
+    elseif not after then
+      after = at
+    end
+  end
+  if not before or not after then return nil end
+  return { row = row - 1, from = before, to = before + #target },
+    { row = row - 1, from = after, to = after + #target }
+end
+
+map('n', 'ds', function()
+  local count = vim.v.count1
+  return operatorReading(1, function(_, target)
+    local open, shut = findSurrounding(target, count)
+    if not open then return end
+    setText(shut, '')
+    setText(open, '')
+    api.nvim_win_set_cursor(0, { open.row + 1, open.from })
+  end)() .. 'l'
+end, { expr = true })
+
+map('n', 'cs', function()
+  local count = vim.v.count1
+  return operatorReading(2, function(_, target, replacement)
+    local before, after = surrounding(replacement)
+    if not before then return end
+    local open, shut = findSurrounding(target, count)
+    if not open then return end
+    setText(shut, after)
+    setText(open, before)
+    api.nvim_win_set_cursor(0, { open.row + 1, open.from })
+  end)() .. 'l'
+end, { expr = true })
+
+local function surround(type, c)
+  local before, after = surrounding(c)
+  if not before then return end
+  local parts = regionParts(type)
+  if type == 'line' then
+    -- Around whole lines, the surroundings go on lines of their own.
+    local first, last = parts[1].row, parts[#parts].row
+    local indent = api.nvim_buf_get_lines(0, first, first + 1, true)[1]:match('^%s*')
+    api.nvim_buf_set_lines(0, last + 1, last + 1, true, { indent .. vim.trim(after) })
+    api.nvim_buf_set_lines(0, first, first, true, { indent .. vim.trim(before) })
+    api.nvim_win_set_cursor(0, { first + 1, #indent })
+    return
+  end
+  if type == 'char' then
+    parts = { { row = parts[1].row, from = parts[1].from, endRow = parts[#parts].row, to = parts[#parts].to } }
+  end
+  for i = #parts, 1, -1 do
+    local part = parts[i]
+    local endRow = part.endRow or part.row
+    api.nvim_buf_set_text(0, endRow, part.to, endRow, part.to, { after })
+    api.nvim_buf_set_text(0, part.row, part.from, part.row, part.from, { before })
+  end
+  api.nvim_win_set_cursor(0, { parts[1].row + 1, parts[1].from })
+end
+
+map('n', 'ys', operatorReading(1, surround), { expr = true })
+map('n', 'yss', function()
+  return '^' .. operatorReading(1, surround)() .. vim.v.count1 .. 'g_'
+end, { expr = true })
+map('x', 'S', operatorReading(1, surround), { expr = true })
+
+-- g.{motion}, and . in visual mode, repeat the last change on each line,
+-- as in Vim-g-dot. Each repeat starts at the line's start. g. can't be a
+-- g@ operator: g@ becomes what . repeats before its function runs.
+local function repeatOnLines(first, last)
+  vim.cmd(first .. ',' .. last .. 'normal .')
+end
+map('n', 'g.', function()
+  return yankInto('z', false, repeatOnLines)
+end, { expr = true })
+map('x', '.', function()
+  local first, last = vim.fn.line('v'), vim.fn.line('.')
+  vim.cmd('normal! \27')
+  repeatOnLines(math.min(first, last), math.max(first, last))
 end)
 """#

@@ -230,6 +230,86 @@ private func run(_ host: FakeHost, _ keys: [String]) async throws -> (FakeHost, 
         session.stop()
     }
 
+    /// Runs `keys` on `text` and returns the text after.
+    private func edited(_ text: String, _ keys: String) async throws -> String {
+        let (host, session) = try await run(text, keys)
+        session.stop()
+        return host.storage as String
+    }
+
+    @Test func ysAddsSurroundings() async throws {
+        #expect(try await edited("one two", "wysiw)") == "one (two)")
+        #expect(try await edited("one two", "wysiw(") == "one ( two )")
+        #expect(try await edited("one two", "ysiwb") == "(one) two")
+        #expect(try await edited("one two", "ysiw*") == "*one* two")
+        #expect(try await edited("one two", "ys$\"") == "\"one two\"")
+        #expect(try await edited("one two", "ysiwa") == "<one> two")
+        #expect(try await edited("one two", "ysiws") == " one two")
+        // Letters and tags need what isn't there, so nothing happens.
+        #expect(try await edited("one two", "ysiwx") == "one two")
+        #expect(try await edited("one two", "ysiw<Esc>") == "one two")
+        #expect(try await edited("æø å", "ysiw`") == "`æø` å")
+    }
+
+    @Test func ysRepeatsAndUndoes() async throws {
+        let (host, session) = try await run("one two", "ysiw*W.")
+        #expect(host.storage == "*one* *two*")
+        session.input("u")
+        await session.sync()
+        #expect(host.storage == "*one* two")
+        session.input("u")
+        await session.sync()
+        #expect(host.storage == "one two")
+        session.stop()
+    }
+
+    @Test func yssAndSSurroundLinesAndSelections() async throws {
+        #expect(try await edited("  one two  ", "yss]") == "  [one two]  ")
+        #expect(try await edited("one\ntwo", "vjS)") == "(one\nt)wo")
+        #expect(try await edited("  one\n  two\nend", "Vj$S{") == "  {\n  one\n  two\n  }\nend")
+        #expect(try await edited("abc\nabc", "l<C-v>jS*") == "a*b*c\na*b*c")
+    }
+
+    @Test func dsDeletesSurroundings() async throws {
+        #expect(try await edited("f(a, (b))", "fbds)") == "f(a, b)")
+        #expect(try await edited("f(a, (b))", "fb2ds)") == "fa, (b)")
+        #expect(try await edited("x ( a ) y", "fads(") == "x a y")
+        #expect(try await edited("x ( a ) y", "fads)") == "x  a  y")
+        #expect(try await edited("say \"hi there\" now", "fhds\"") == "say hi there now")
+        #expect(try await edited("**bold** text", "fbds*") == "*bold* text")
+        #expect(try await edited("<b>bold</b>", "fods(") == "<b>bold</b>")
+        #expect(try await edited("<b>bold</b>", "fodst") == "bold")
+        #expect(try await edited("{\n  a\n}", "jds}") == "\n  a\n")
+    }
+
+    @Test func dsRepeats() async throws {
+        let (host, session) = try await run("**bold** text", "fbds*.")
+        #expect(host.storage == "bold text")
+        session.stop()
+    }
+
+    @Test func csChangesSurroundings() async throws {
+        #expect(try await edited("say \"hi\" now", "fhcs\"'") == "say 'hi' now")
+        #expect(try await edited("(a)", "lcs)]") == "[a]")
+        #expect(try await edited("( a )", "facs()") == "(a)")
+        #expect(try await edited("(a)", "lcs)[") == "[ a ]")
+        #expect(try await edited("<em>a</em>", "facst*") == "*a*")
+        // An unknown replacement changes nothing.
+        #expect(try await edited("(a)", "lcs)x") == "(a)")
+        let (host, session) = try await run("'a' 'b'", "lcs'\"fb.")
+        #expect(host.storage == "\"a\" \"b\"")
+        session.stop()
+    }
+
+    @Test func gDotRepeatsOnEachLine() async throws {
+        #expect(try await edited("a1\nb2\nc3\nd4", "xjg.j") == "1\n2\n3\nd4")
+        #expect(try await edited("a1\nb2\nc3\nd4", "A;<Esc>jVj.") == "a1;\nb2;\nc3;\nd4")
+        // Esc instead of a motion does nothing, and the registers stay.
+        let (host, session) = try await run("a1\nb2", "yiwjxg.<Esc>p")
+        #expect(host.storage == "a1\n2b")
+        session.stop()
+    }
+
     @Test func entireTextObjects() async throws {
         let (host, session) = try await run("\none\n\ntwo\n\n", "jjcpie")
         #expect(host.clipboard == "one\n\ntwo\n")
