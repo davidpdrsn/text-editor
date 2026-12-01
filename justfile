@@ -60,12 +60,25 @@ renders: build
     done
     ls .build/renders
 
+# Render Support/AppIcon.svg into Support/AppIcon.icns
+icon:
+    #!/usr/bin/env -u DEVELOPER_DIR -u SDKROOT zsh
+    set -euo pipefail
+    iconset="$(mktemp -d)/AppIcon.iconset"
+    mkdir "$iconset"
+    for size in 16 32 128 256 512; do
+      nix shell --inputs-from . nixpkgs#resvg -c resvg -w $size -h $size Support/AppIcon.svg "$iconset/icon_${size}x${size}.png"
+      nix shell --inputs-from . nixpkgs#resvg -c resvg -w $((size * 2)) -h $((size * 2)) Support/AppIcon.svg "$iconset/icon_${size}x${size}@2x.png"
+    done
+    iconutil -c icns "$iconset" -o Support/AppIcon.icns
+
 # Assemble and sign .build/Text Editor.app
 bundle: build
     rm -rf "{{ bundle }}"
     mkdir -p "{{ bundle }}/Contents/MacOS" "{{ bundle }}/Contents/Resources/TreeSitter"
     cp "$(swift build -c release --show-bin-path)/{{ binary }}" "{{ bundle }}/Contents/MacOS/"
     cp Support/Info.plist "{{ bundle }}/Contents/"
+    cp Support/AppIcon.icns "{{ bundle }}/Contents/Resources/"
     cp -RL .deps/grammars .deps/queries "{{ bundle }}/Contents/Resources/TreeSitter/"
     cp -RL .deps/nvim "{{ bundle }}/Contents/Resources/"
     chmod -R u+w "{{ bundle }}"

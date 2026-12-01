@@ -10,6 +10,8 @@
     <string>Text Editor</string>
     <key>CFBundleDisplayName</key>
     <string>Text Editor</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
