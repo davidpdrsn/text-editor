@@ -38,6 +38,8 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate {
 
     /// The window, also for render mode.
     static func makeWindow(textView: EditorTextView, contentSize: NSSize = defaultContentSize) -> EditorWindow {
+        // A full size content view, so the transparent titlebar shows the
+        // content view's background instead of a material of its own.
         let window: EditorWindow = EditorWindow(
             contentRect: NSRect(origin: .zero, size: contentSize),
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
@@ -54,7 +56,20 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate {
         scrollView.drawsBackground = true
         scrollView.backgroundColor = Theme.background
         scrollView.documentView = textView
-        window.contentView = scrollView
+        // The scroll view starts below the titlebar, so scrolled text
+        // doesn't show through the title.
+        let content = BackgroundView()
+        window.contentView = content
+        scrollView.translatesAutoresizingMaskIntoConstraints = false
+        content.addSubview(scrollView)
+        let layout = window.contentLayoutGuide as! NSLayoutGuide
+        NSLayoutConstraint.activate([
+            scrollView.topAnchor.constraint(equalTo: layout.topAnchor),
+            scrollView.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+            scrollView.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+            scrollView.bottomAnchor.constraint(equalTo: content.bottomAnchor),
+        ])
+        content.layoutSubtreeIfNeeded()
         textView.frame = NSRect(origin: .zero, size: scrollView.contentSize)
         window.center()
         return window
@@ -96,6 +111,17 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate {
         } else {
             textView.preview?.documentDirectory = document.fileURL?.deletingLastPathComponent()
         }
+    }
+}
+
+/// Fills the titlebar with the text's background. The window's own
+/// background shows tinted there.
+private final class BackgroundView: NSView {
+    override var isOpaque: Bool { true }
+
+    override func draw(_ dirtyRect: NSRect) {
+        Theme.background.setFill()
+        dirtyRect.fill()
     }
 }
 

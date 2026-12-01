@@ -170,8 +170,7 @@ final class EditorTextView: NSTextView {
     }
 
     /// The height the clip view shows the text in. Its insets keep the
-    /// text clear of the titlebar and of the window's rounded bottom
-    /// corners, which the scroll view's insets leave out.
+    /// text clear of the window's rounded corners.
     private var visibleHeight: CGFloat {
         guard let clipView = superview as? NSClipView else { return 0 }
         let insets = clipView.contentInsets
