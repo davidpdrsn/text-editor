@@ -246,7 +246,13 @@ private struct SyntaxBuilder {
             }
         case "setext_heading":
             let level = node.child(ofType: "setext_h1_underline") != nil ? 1 : 2
-            if let underline = node.children.first(where: { $0.type.hasPrefix("setext_h") }) {
+            // CommonMark takes a lone `-` under a paragraph as an H2
+            // underline, so starting a list right under a paragraph would turn
+            // the paragraph into a heading until the item has text. Take at
+            // least two dashes for an underline instead.
+            if let underline = node.children.first(where: { $0.type.hasPrefix("setext_h") }),
+                level == 1 || text(underline).trimmingCharacters(in: .whitespacesAndNewlines).count > 1
+            {
                 style(NSRange(location: node.range.location, length: underline.range.location - node.range.location),
                       .heading(level: level), inline: false)
                 conceal(lines(underline.range))

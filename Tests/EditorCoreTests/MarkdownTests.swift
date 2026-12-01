@@ -49,6 +49,22 @@ private func rendered(_ text: String, cursor: Int) throws -> String {
     #expect(syntax.styles.contains(Styled(range: NSRange(location: 6, length: 10), style: .heading(level: 3))))
 }
 
+@Test func setextHeadings() throws {
+    let syntax = try parse("One\n===\nTwo\n--\n")
+    #expect(syntax.styles.contains(Styled(range: NSRange(location: 0, length: 4), style: .heading(level: 1))))
+    #expect(syntax.styles.contains(Styled(range: NSRange(location: 8, length: 4), style: .heading(level: 2))))
+    #expect(try rendered("One\n===\nTwo\n--\n", cursor: 0) == "One\nTwo\n")
+}
+
+/// A lone dash under a paragraph is where a list starts, not an underline.
+@Test func loneDashIsNotAnUnderline() throws {
+    for text in ["Some text:\n-", "Some text:\n- ", "Some text:\n-\n"] {
+        let syntax = try parse(text)
+        #expect(!syntax.styles.contains { if case .heading = $0.style { true } else { false } })
+        #expect(try rendered(text, cursor: 0) == text)
+    }
+}
+
 @Test func listsAndTasks() throws {
     let text = "- item\n- [ ] todo\n- [x] done\n1. one\n\nend"
     #expect(try rendered(text, cursor: 40) == "• item\n☐ todo\n☑ done\n1. one\n\nend")
