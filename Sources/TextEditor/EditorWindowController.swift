@@ -33,8 +33,8 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate {
     }
 
     /// The window, also for render mode.
-    static func makeWindow(textView: EditorTextView) -> NSWindow {
-        let window = NSWindow(
+    static func makeWindow(textView: EditorTextView) -> EditorWindow {
+        let window: EditorWindow = EditorWindow(
             contentRect: NSRect(x: 0, y: 0, width: 860, height: 760),
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
             backing: .buffered, defer: false)
@@ -94,3 +94,47 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate {
         }
     }
 }
+
+/// An editor window. While nothing of it can be seen, because other
+/// windows cover it, it's minimized or it's on another Space, its text is
+/// hidden. Core Animation then lets go of the pixels the text drew, which
+/// take a buffer the size of the window once the text has any color.
+final class EditorWindow: NSWindow {
+    /// What had the keyboard focus before the text was hidden, which
+    /// hiding takes away.
+    private var focusWhileHidden: NSResponder?
+    /// Off in render mode, where windows sit below the desktop.
+    var hidesContentWhenCovered = true
+
+    override init(
+        contentRect: NSRect, styleMask style: NSWindow.StyleMask, backing backingStoreType: NSWindow.BackingStoreType,
+        defer flag: Bool
+    ) {
+        super.init(contentRect: contentRect, styleMask: style, backing: backingStoreType, defer: flag)
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(occlusionChanged), name: NSWindow.didChangeOcclusionStateNotification, object: self)
+    }
+
+    @objc private func occlusionChanged() {
+        guard hidesContentWhenCovered else { return }
+        showContent(occlusionState.contains(.visible))
+    }
+
+    func showContent(_ visible: Bool) {
+        guard let content = contentView, content.isHidden == visible else { return }
+        if visible {
+            content.isHidden = false
+            makeFirstResponder(focusWhileHidden)
+            focusWhileHidden = nil
+        } else {
+            // The find bar's field has its focus through the field editor.
+            var focus = firstResponder
+            if let editor = focus as? NSTextView, editor.isFieldEditor {
+                focus = editor.delegate as? NSResponder
+            }
+            focusWhileHidden = (focus as? NSView)?.isDescendant(of: content) == true ? focus : nil
+            content.isHidden = true
+        }
+    }
+}
+

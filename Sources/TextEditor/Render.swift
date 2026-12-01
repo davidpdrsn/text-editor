@@ -22,6 +22,7 @@ enum Scenario: String, CaseIterable {
     case newLastLine = "new-last-line"
     case openLine = "open-line"
     case leapLines = "leap-lines"
+    case uncovered
     case leapPreview = "leap-preview"
     case leapLabels = "leap-labels"
 
@@ -41,7 +42,8 @@ enum Scenario: String, CaseIterable {
 
     var text: String {
         switch self {
-        case .overview, .headingActive, .insertCursor, .visualSelection, .tableActive, .find, .leapPreview, .leapLabels:
+        case .overview, .headingActive, .insertCursor, .visualSelection, .tableActive, .find, .leapPreview, .leapLabels,
+            .uncovered:
             Fixtures.overview
         case .visualBlock:
             Fixtures.columns
@@ -87,6 +89,7 @@ enum Scenario: String, CaseIterable {
         case .newLastLine: "Go"
         case .openLine: "jo"
         case .leapLines: "lst"
+        case .uncovered: "3jw"
         case .leapPreview: "se"
         case .leapLabels: "sen"
         }
@@ -209,6 +212,7 @@ enum Render {
         textView.alwaysShowsCursor = true
         let window = EditorWindowController.makeWindow(textView: textView)
         window.title = scenario.fileName
+        window.hidesContentWhenCovered = false
         // On screen, so screencapture can read it, but below the wallpaper.
         window.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.desktopWindow)) - 1)
         window.ignoresMouseEvents = true
@@ -239,6 +243,19 @@ enum Render {
             textView.refresh()
         }
         let typed = Date().timeIntervalSince(keyStart)
+        if scenario == .uncovered {
+            // A window that was covered shows its text again, and keys go
+            // to it: the cursor moves after.
+            window.showContent(false)
+            RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+            window.showContent(true)
+            guard window.firstResponder === textView else {
+                FileHandle.standardError.write(Data("The text view lost the focus.\n".utf8))
+                exit(1)
+            }
+            type("w", into: textView)
+            textView.waitForVim()
+        }
         if scenario == .large {
             print(String(format: "load %.1f ms, keys %.1f ms, %d characters", loaded * 1000, typed * 1000, storage.length))
             // Type on the third line, so every mark after it moves.
