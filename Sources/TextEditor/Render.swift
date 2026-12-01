@@ -23,6 +23,7 @@ enum Scenario: String, CaseIterable {
     case openLine = "open-line"
     case leapLines = "leap-lines"
     case uncovered
+    case emptySmall = "empty-small"
     case openAbove = "open-above"
     case typeInLine = "type-in-line"
     case yankFlash = "yank-flash"
@@ -58,7 +59,7 @@ enum Scenario: String, CaseIterable {
             Fixtures.wrapped
         case .large:
             String(repeating: Fixtures.overview + "\n", count: 60)
-        case .empty, .emptyInsert, .emptyTyped:
+        case .empty, .emptyInsert, .emptyTyped, .emptySmall:
             ""
         case .appendLine:
             "First line\nSecond line"
@@ -87,7 +88,7 @@ enum Scenario: String, CaseIterable {
         case .plainText: "2jw"
         case .wrapped: "jjj"
         case .large: "G"
-        case .empty: ""
+        case .empty, .emptySmall: ""
         case .emptyInsert: "i"
         case .emptyTyped: "iaskdjfk"
         case .appendLine: "jA"
@@ -278,6 +279,22 @@ enum Render {
             print(String(format: "type and restyle %.1f ms", Date().timeIntervalSince(edit) * 1000))
             session.input("<Esc>G")
             textView.waitForVim()
+        }
+
+        if scenario == .emptySmall {
+            // A window made smaller than it was doesn't scroll a text that
+            // fits, nor one made larger again.
+            for size in [NSSize(width: 480, height: 400), NSSize(width: 900, height: 900), NSSize(width: 480, height: 400)] {
+                window.setContentSize(size)
+                RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+                let clipView = textView.enclosingScrollView!.contentView
+                let top = clipView.constrainBoundsRect(NSRect(origin: NSPoint(x: 0, y: -100_000), size: clipView.bounds.size))
+                let bottom = clipView.constrainBoundsRect(NSRect(origin: NSPoint(x: 0, y: 100_000), size: clipView.bounds.size))
+                guard top.minY == bottom.minY, clipView.bounds.minY == top.minY else {
+                    FileHandle.standardError.write(Data("An empty \(size) window scrolls.\n".utf8))
+                    exit(1)
+                }
+            }
         }
 
         // Give images time to load and layout time to settle.

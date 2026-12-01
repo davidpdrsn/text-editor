@@ -76,7 +76,6 @@ final class EditorTextView: NSTextView {
         isVerticallyResizable = true
         isHorizontallyResizable = false
         autoresizingMask = [.width]
-        minSize = .zero
         maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
         layoutManager?.delegate = glyphs
         textStorage?.delegate = self
@@ -162,7 +161,28 @@ final class EditorTextView: NSTextView {
 
     // MARK: Layout
 
+    /// AppKit sets the minimum size to the first frame the text view had
+    /// and never lowers it, so a window made smaller than that scrolled
+    /// even when empty. setFrameSize fills the visible height instead.
+    override var minSize: NSSize {
+        get { .zero }
+        set {}
+    }
+
+    /// The height the clip view shows the text in. Its insets keep the
+    /// text clear of the titlebar and of the window's rounded bottom
+    /// corners, which the scroll view's insets leave out.
+    private var visibleHeight: CGFloat {
+        guard let clipView = superview as? NSClipView else { return 0 }
+        let insets = clipView.contentInsets
+        return max(clipView.bounds.height - insets.top - insets.bottom, 0)
+    }
+
     override func setFrameSize(_ newSize: NSSize) {
+        // At least as tall as the visible area, so a click below a short
+        // text lands in the text view, and no taller, so it doesn't scroll.
+        var newSize = newSize
+        newSize.height = max(newSize.height, visibleHeight)
         super.setFrameSize(newSize)
         // A centered column of readable width, like Obsidian's readable line length.
         let margin = max(Theme.minimumMargin, ((newSize.width - Theme.readableWidth) / 2).rounded())
@@ -491,6 +511,17 @@ final class EditorTextView: NSTextView {
             NotificationCenter.default.addObserver(
                 self, selector: #selector(windowKeyChanged), name: name, object: window)
         }
+        // The height follows the clip view's, as setFrameSize says.
+        if let clipView = superview as? NSClipView {
+            clipView.postsFrameChangedNotifications = true
+            NotificationCenter.default.addObserver(
+                self, selector: #selector(clipViewFrameChanged), name: NSView.frameDidChangeNotification, object: clipView)
+        }
+        sizeToFit()
+    }
+
+    @objc private func clipViewFrameChanged() {
+        sizeToFit()
     }
 
     @objc private func windowKeyChanged() {
