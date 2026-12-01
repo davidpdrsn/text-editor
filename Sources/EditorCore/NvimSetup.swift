@@ -31,9 +31,9 @@ vim.o.tabstop = 4
 vim.o.shiftwidth = 4
 vim.o.textwidth = 0
 vim.o.timeout = false
-vim.o.clipboard = 'unnamedplus'
 
--- The system clipboard, through the app.
+-- The system clipboard, through the app, as the + and * registers. Other
+-- yanks and deletes stay in Neovim's registers.
 local function copy(lines, regtype)
   vim.rpcnotify(chan, 'clipboard_set', lines, regtype)
 end

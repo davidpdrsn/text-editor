@@ -327,8 +327,7 @@ final class EditorTextView: NSTextView {
 
     override func cut(_ sender: Any?) {
         guard let session, case .visual = mode else { return super.cut(sender) }
-        // vim's delete puts the text on the clipboard.
-        session.input("d")
+        session.input("\"+d")
     }
 
     @objc func undo(_ sender: Any?) {

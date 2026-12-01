@@ -102,9 +102,8 @@ public final class VimSession {
                 self.pings = [:]
             }
         }
-        send("nvim_exec_lua", [.string(nvimSetup), .array([.array(lines.map(MessagePackValue.string))])]) {
-            [weak self] in self?.setupDidFinish()
-        }
+        send("nvim_exec_lua", [.string(nvimSetup), .array([.array(lines.map(MessagePackValue.string))])])
+        send("nvim_exec_lua", [.string(nvimCommands), []]) { [weak self] in self?.setupDidFinish() }
     }
 
     /// Neovim reads keys as soon as they arrive, before it runs requests

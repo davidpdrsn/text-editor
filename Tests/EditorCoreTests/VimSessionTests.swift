@@ -50,7 +50,19 @@ private let nvim = URL(fileURLWithPath: #filePath)
 /// Neovim is done.
 @MainActor
 private func run(_ text: String, _ keys: String...) async throws -> (FakeHost, VimSession) {
+    try await run(FakeHost(text), keys)
+}
+
+/// Like `run`, with text on the clipboard.
+@MainActor
+private func clipboardRun(_ text: String, _ clipboard: String, _ keys: String...) async throws -> (FakeHost, VimSession) {
     let host = FakeHost(text)
+    host.clipboard = clipboard
+    return try await run(host, keys)
+}
+
+@MainActor
+private func run(_ host: FakeHost, _ keys: [String]) async throws -> (FakeHost, VimSession) {
     let session = try VimSession(executable: nvim, host: host)
     for key in keys {
         session.input(key)
@@ -141,18 +153,94 @@ private func run(_ text: String, _ keys: String...) async throws -> (FakeHost, V
 
     @Test func linewiseYankPastesALine() async throws {
         let (host, session) = try await run("first\nsecond", "yyjp")
-        #expect(host.clipboard == "first\n")
         #expect(host.storage == "first\nsecond\nfirst")
         session.stop()
     }
 
-    @Test func pastesFromTheClipboard() async throws {
-        let host = FakeHost("ab")
-        host.clipboard = "XY"
-        let session = try VimSession(executable: nvim, host: host)
-        session.input("p")
-        await session.sync()
+    @Test func yanksAndDeletesLeaveTheClipboard() async throws {
+        let (host, session) = try await run("one two", "yiwdw")
+        #expect(host.clipboard == nil)
+        session.stop()
+    }
+
+    @Test func thePlusRegisterIsTheClipboard() async throws {
+        let (host, session) = try await clipboardRun("ab", "XY", "\"+p")
         #expect(host.storage == "aXYb")
+        session.input("w\"+yiw")
+        await session.sync()
+        #expect(host.clipboard == "aXYb")
+        session.stop()
+    }
+
+    @Test func cpCopiesAMotionToTheClipboard() async throws {
+        let (host, session) = try await run("one two three", "yiwwcpiw")
+        #expect(host.clipboard == "two")
+        #expect(session.cursor == 4)
+        // The unnamed register still has the yank.
+        session.input("$p")
+        await session.sync()
+        #expect(host.storage == "one two threeone")
+        session.stop()
+    }
+
+    @Test func cpLeavesDotRepeatingTheLastChange() async throws {
+        let (host, session) = try await run("a b c", "xwcpiw.")
+        #expect(host.clipboard == "b")
+        #expect(host.storage == "  c")
+        session.stop()
+    }
+
+    @Test func cpCopiesTheSelection() async throws {
+        let (host, session) = try await run("one\ntwo\nthree", "jVjcp")
+        #expect(host.clipboard == "two\nthree\n")
+        #expect(session.mode == .normal)
+        session.stop()
+    }
+
+    @Test func cPCopiesLines() async throws {
+        let (host, session) = try await run("one\ntwo\nthree", "j2cP")
+        #expect(host.clipboard == "two\nthree\n")
+        session.stop()
+    }
+
+    @Test func cvReplacesAMotionWithTheClipboard() async throws {
+        let (host, session) = try await clipboardRun("one two three", "XY", "wcviw")
+        #expect(host.storage == "one XY three")
+        session.input("w.")
+        await session.sync()
+        #expect(host.storage == "one XY XY")
+        session.input("u")
+        await session.sync()
+        #expect(host.storage == "one XY three")
+        session.stop()
+    }
+
+    @Test func cvReplacesLinesAndSelections() async throws {
+        let (lines, linesSession) = try await clipboardRun("one\ntwo\nthree", "A\nB\n", "jcvj")
+        #expect(lines.storage == "one\nA\nB")
+        linesSession.stop()
+        let (multibyte, multibyteSession) = try await clipboardRun("æøå tæ", "x\ny", "wvlcv")
+        #expect(multibyte.storage == "æøå x\ny")
+        multibyteSession.stop()
+    }
+
+    @Test func cVPutsTheClipboardOnANewLine() async throws {
+        let (host, session) = try await clipboardRun("one\ntwo", "X\nY", "cV")
+        #expect(host.storage == "one\nX\nY\ntwo")
+        session.stop()
+    }
+
+    @Test func entireTextObjects() async throws {
+        let (host, session) = try await run("\none\n\ntwo\n\n", "jjcpie")
+        #expect(host.clipboard == "one\n\ntwo\n")
+        session.input("dae")
+        await session.sync()
+        #expect(host.storage == "\n")
+        session.input("u")
+        await session.sync()
+        session.input("vjjaecp")
+        await session.sync()
+        #expect(host.clipboard == "\none\n\ntwo\n\n")
         session.stop()
     }
 
