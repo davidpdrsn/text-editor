@@ -3,13 +3,13 @@ import EditorCore
 
 /// Draws what live preview adds around the text: code block backgrounds,
 /// quote bars, table grids, rules, inline code backgrounds, checkboxes and
-/// images. Also draws the cursor, between the selection and the glyphs.
+/// images. Also draws a block cursor, between the selection and the glyphs.
 @MainActor
 final class EditorLayoutManager: NSLayoutManager {
     nonisolated override func drawBackground(forGlyphRange glyphsToShow: NSRange, at origin: NSPoint) {
         onMain { $0.drawBlocks(glyphsToShow, origin: origin) }
         super.drawBackground(forGlyphRange: glyphsToShow, at: origin)
-        onMain { ($0.firstTextView as? EditorTextView)?.drawCursor() }
+        onMain { ($0.firstTextView as? EditorTextView)?.drawCursorUnderGlyphs() }
     }
 
     nonisolated override func drawGlyphs(forGlyphRange glyphsToShow: NSRange, at origin: NSPoint) {

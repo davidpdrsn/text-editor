@@ -15,6 +15,11 @@ enum Scenario: String, CaseIterable {
     case plainText = "plain-text"
     case wrapped
     case large
+    case empty
+    case emptyInsert = "empty-insert"
+    case emptyTyped = "empty-typed"
+    case appendLine = "append-line"
+    case newLastLine = "new-last-line"
 
     var fileName: String {
         switch self {
@@ -38,6 +43,12 @@ enum Scenario: String, CaseIterable {
             Fixtures.wrapped
         case .large:
             String(repeating: Fixtures.overview + "\n", count: 60)
+        case .empty, .emptyInsert, .emptyTyped:
+            ""
+        case .appendLine:
+            "First line\nSecond line"
+        case .newLastLine:
+            "Only line\n"
         }
     }
 
@@ -55,6 +66,11 @@ enum Scenario: String, CaseIterable {
         case .plainText: "2jw"
         case .wrapped: "jjj"
         case .large: "G"
+        case .empty: ""
+        case .emptyInsert: "i"
+        case .emptyTyped: "iaskdjfk"
+        case .appendLine: "jA"
+        case .newLastLine: "Go"
         }
     }
 }

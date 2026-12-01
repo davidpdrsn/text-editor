@@ -550,13 +550,36 @@ final class EditorTextView: NSTextView {
         min(session?.cursor ?? selectedRange().location, textStorage?.length ?? 0)
     }
 
+    /// The character a block cursor covers. It goes between the selection
+    /// and the glyphs, and the character shows on top in the background
+    /// color. Any other cursor covers no glyph and goes over everything,
+    /// since AppKit draws no glyphs, and so doesn't call the layout
+    /// manager, where there are none: in an empty text, or on the empty
+    /// last line.
+    private var cursorCharacter: NSRange? {
+        guard let storage = textStorage else { return nil }
+        let index = cursorIndex
+        guard cursorShape == .block, showsCursor, index < storage.length, !isNewline(index) else { return nil }
+        return (storage.string as NSString).rangeOfComposedCharacterSequence(at: index)
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        if cursorCharacter == nil {
+            drawCursor()
+        }
+    }
+
+    /// Called by the layout manager between the selection and the glyphs.
+    func drawCursorUnderGlyphs() {
+        if cursorCharacter != nil {
+            drawCursor()
+        }
+    }
+
     private func updateCursor(force: Bool = false) {
         guard let layoutManager, let storage = textStorage else { return }
-        var inverted: NSRange?
-        let index = cursorIndex
-        if cursorShape == .block, showsCursor, index < storage.length, !isNewline(index) {
-            inverted = (storage.string as NSString).rangeOfComposedCharacterSequence(at: index)
-        }
+        let inverted = cursorCharacter
         if inverted != invertedCharacter || force {
             if let old = invertedCharacter, NSMaxRange(old) <= storage.length {
                 layoutManager.removeTemporaryAttribute(.foregroundColor, forCharacterRange: old)
@@ -604,7 +627,11 @@ final class EditorTextView: NSTextView {
                 let bounds = layoutManager.boundingRect(forGlyphRange: glyphs, in: textContainer)
                 width = bounds.width
             }
-        } else if layoutManager.extraLineFragmentRect != .zero {
+        } else if length == 0 || isNewline(length - 1) {
+            // AppKit lays out the empty line after a final newline, or an
+            // empty text, as the extra line fragment, once layout reaches
+            // the end.
+            layoutManager.ensureLayout(forCharacterRange: NSRange(location: max(length - 1, 0), length: min(length, 1)))
             font = typingAttributes[.font] as? NSFont ?? Theme.body
             let line = layoutManager.extraLineFragmentRect
             x = line.minX + textContainer.lineFragmentPadding
@@ -630,8 +657,7 @@ final class EditorTextView: NSTextView {
         }
     }
 
-    /// Called by the layout manager between the selection and the glyphs.
-    func drawCursor() {
+    private func drawCursor() {
         guard let rect = cursorRect() else { return }
         Theme.cursor.setFill()
         rect.fill()

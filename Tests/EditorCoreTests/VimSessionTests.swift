@@ -107,6 +107,13 @@ private func run(_ text: String, _ keys: String...) async throws -> (FakeHost, V
         session.stop()
     }
 
+    @Test func typingIntoAnEmptyText() async throws {
+        let (host, session) = try await run("", "i", "askdjfk")
+        #expect(host.storage == "askdjfk")
+        #expect(session.cursor == 7)
+        session.stop()
+    }
+
     @Test func multibyteTextKeepsOffsetsRight() async throws {
         let (host, session) = try await run("héllo 🎉 wörld\nnext", "$")
         #expect(session.cursor == 13)
