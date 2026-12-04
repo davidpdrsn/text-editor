@@ -115,14 +115,26 @@ public struct Spring: Sendable {
 /// follows the first. A single spring pulls hardest at the start, so it
 /// changes speed at once. This one speeds up gradually, and from rest it
 /// settles without overshooting.
+///
+/// With `ringing`, a stiff spring takes over where the value first crosses
+/// the target, at the speed it has there, so it rings around the target
+/// quicker than the two springs could without making the approach faster.
 public struct SmoothSpring: Sendable {
     public private(set) var leader: Spring
     public private(set) var follower: Spring
+    private let ringing: (response: Double, damping: Double)?
+    /// The stiff spring, once the value crossed the target.
+    public private(set) var ringer: Spring?
 
     /// Starts at `position`, moving at `velocity` points per second. With
     /// `damping` below 1 the first spring overshoots, and the second
-    /// smooths its swing.
-    public init(position: Double, velocity: Double, response: Double, damping: Double = 1) {
+    /// smooths its swing. `ringing` is the stiff spring's response and
+    /// damping.
+    public init(
+        position: Double, velocity: Double, response: Double, damping: Double = 1,
+        ringing: (response: Double, damping: Double)? = nil
+    ) {
+        self.ringing = ringing
         follower = Spring(position: position, response: response)
         follower.velocity = velocity
         // Ahead by as much as keeps the follower from speeding up or
@@ -131,10 +143,16 @@ public struct SmoothSpring: Sendable {
         leader.velocity = velocity
     }
 
-    public var position: Double { follower.position }
-    public var velocity: Double { follower.velocity }
+    public var position: Double { ringer?.position ?? follower.position }
+    public var velocity: Double { ringer?.velocity ?? follower.velocity }
 
     public mutating func step(toward target: Double, time: Double) {
+        if var ringer {
+            ringer.step(toward: target, time: time)
+            self.ringer = ringer
+            return
+        }
+        let before = follower.position - target
         let start = leader.position
         leader.step(toward: target, time: time)
         // The follower damps its own velocity, not the difference, so it
@@ -143,9 +161,15 @@ public struct SmoothSpring: Sendable {
         // point 2v/w behind it.
         let speed = (leader.position - start) / time
         follower.step(toward: start - 2 * speed / follower.stiffness, movingAt: speed, time: time)
+        if let ringing, before * (follower.position - target) < 0 {
+            var ringer = Spring(position: follower.position, response: ringing.response, damping: ringing.damping)
+            ringer.velocity = follower.velocity
+            self.ringer = ringer
+        }
     }
 
     public func isSettled(at target: Double) -> Bool {
-        leader.isSettled(at: target) && follower.isSettled(at: target)
+        if let ringer { return ringer.isSettled(at: target) }
+        return leader.isSettled(at: target) && follower.isSettled(at: target)
     }
 }

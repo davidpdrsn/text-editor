@@ -152,3 +152,22 @@ private func scroll(_ pull: inout TypewriterPull, by delta: Double) -> Bool {
     #expect(abs(one.position - two.position) < 1e-9)
     #expect(abs(one.velocity - two.velocity) < 1e-9)
 }
+
+@Test func aRingingSpringWobblesQuicklyAroundItsTarget() {
+    var spring = SmoothSpring(
+        position: 0, velocity: 0, response: 0.2, damping: 0.3, ringing: (response: 0.1, damping: 0.25))
+    var crossings = 0
+    var side = -1.0
+    var frames = 0
+    while !spring.isSettled(at: 200), frames < 600 {
+        spring.step(toward: 200, time: 1.0 / 120)
+        let now = spring.position < 200 ? -1.0 : 1.0
+        if now != side, abs(spring.position - 200) > 0.5 {
+            crossings += 1
+            side = now
+        }
+        frames += 1
+    }
+    #expect(crossings >= 3)
+    #expect(frames < 90)
+}

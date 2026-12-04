@@ -46,7 +46,7 @@ final class Typewriter {
     /// Seconds since the pull latched, while the mark swells.
     private(set) var snapAge: Double?
     /// How long the mark swells for.
-    static let snapDuration = 0.45
+    static let snapDuration = 0.35
 
     private(set) var state: State = .off(room: 0)
     private unowned let view: EditorTextView
@@ -70,11 +70,13 @@ final class Typewriter {
     /// after the other they take about half a second, about as long as
     /// AppKit's rubber band takes to come back.
     private static let response = 0.2
-    /// The snap into the middle has a springier first spring, so the line
-    /// swings past the middle and back once, 14 points in a 860 by 760
-    /// window.
-    private static let snapResponse = 0.26
-    private static let snapDamping = 0.35
+    /// The snap into the middle has a quicker, springier first spring, so
+    /// the line reaches the middle at speed. There a stiff, loose spring
+    /// takes over, so it swings past the middle and back a couple of times
+    /// as it stops.
+    private static let snapResponse = 0.2
+    private static let snapDamping = 0.3
+    private static let snapRinging = (response: 0.1, damping: 0.25)
 
     init(view: EditorTextView) {
         self.view = view
@@ -229,7 +231,8 @@ final class Typewriter {
             let snaps = pulling.pull.isLatched && !pulling.released
             pulling.spring = SmoothSpring(
                 position: pulling.shown, velocity: pulling.velocity,
-                response: snaps ? Self.snapResponse : Self.response, damping: snaps ? Self.snapDamping : 1)
+                response: snaps ? Self.snapResponse : Self.response, damping: snaps ? Self.snapDamping : 1,
+                ringing: snaps ? Self.snapRinging : nil)
         }
         startDisplayLink()
     }

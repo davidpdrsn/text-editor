@@ -168,20 +168,22 @@ final class GesturePlayer {
         frame += 1
     }
 
-    /// The last line moves by at most a couple of lines a frame, and its
-    /// speed changes by at most 6 points a frame, so nothing jumps.
+    /// The last line moves by less than 40 points a frame, and no frame
+    /// moves much further than both frames beside it, which is what a jump
+    /// looks like. A spring that wobbles changes speed quickly, but never
+    /// in a single frame.
     private func checkSmoothness() {
         guard positions.count > 2 else { return }
-        var worstStep: CGFloat = 0
-        var worstChange: CGFloat = 0
-        for i in 1..<positions.count {
-            worstStep = max(worstStep, abs(positions[i] - positions[i - 1]))
-            if i >= 2 {
-                worstChange = max(worstChange, abs(positions[i] - 2 * positions[i - 1] + positions[i - 2]))
-            }
+        let moves = (1..<positions.count).map { positions[$0] - positions[$0 - 1] }
+        let worstStep = moves.map(abs).max() ?? 0
+        var worstSpike: CGFloat = 0
+        for i in moves.indices {
+            let before = i > 0 ? abs(moves[i - 1]) : 0
+            let after = i + 1 < moves.count ? abs(moves[i + 1]) : 0
+            worstSpike = max(worstSpike, abs(moves[i]) - 2 * max(before, after))
         }
-        print(String(format: "frames %d, largest move %.1f pt, largest change of speed %.1f pt per frame", positions.count, worstStep, worstChange))
-        guard worstStep < 30, worstChange < 6 else {
+        print(String(format: "frames %d, largest move %.1f pt, largest spike %.1f pt", positions.count, worstStep, worstSpike))
+        guard worstStep < 40, worstSpike < 6 else {
             Render.fail("The text jumps between frames.")
         }
     }
