@@ -65,6 +65,9 @@ enum Theme {
     static let codeBackground = dynamic(light: NSColor(white: 0, alpha: 0.045), dark: NSColor(white: 1, alpha: 0.07))
     static let tableBorder = dynamic(light: NSColor(white: 0, alpha: 0.14), dark: NSColor(white: 1, alpha: 0.16))
     static let tableHeader = dynamic(light: NSColor(white: 0, alpha: 0.035), dark: NSColor(white: 1, alpha: 0.05))
+    static let completionBackground = dynamic(light: NSColor(white: 0.955, alpha: 1), dark: NSColor(white: 0.19, alpha: 1))
+    static let completionBorder = tableBorder
+    static let completionSelection = dynamic(light: NSColor(white: 0, alpha: 0.1), dark: NSColor(white: 1, alpha: 0.13))
 
     private static let tokenColors: [TokenKind: NSColor] = [
         .keyword: color(\.mauve),

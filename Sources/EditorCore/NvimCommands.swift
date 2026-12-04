@@ -1,7 +1,7 @@
 /// The Lua for the commands the app adds to Neovim's: yanked and put text
 /// that flashes, copying to and pasting from the system clipboard, the
 /// whole text as a text object, surroundings, repeating a change on each
-/// line, and leap's jumps.
+/// line, leap's jumps, and completion as you type.
 /// `VimSession` runs it after `nvimSetup`.
 let nvimCommands = #"""
 local api = vim.api
@@ -709,4 +709,47 @@ map({ 'n', 'x' }, 'gs', leapTo('both'))
 map('o', 's', leapMotion('forward'), { expr = true })
 map('o', 'S', leapMotion('backward'), { expr = true })
 map('o', 'gs', leapMotion('both'), { expr = true })
+
+-- Completion as you type, of the words in the text, matched fuzzily.
+-- Neovim finds, sorts and inserts the words. The app draws the menu.
+vim.o.autocomplete = true
+vim.o.completeopt = 'menuone,noselect,fuzzy'
+vim.o.complete = '.'
+
+-- What was typed and where it starts. Selecting a word puts it in the
+-- text in place of what was typed, so these are kept from when nothing
+-- was selected.
+local typed
+
+-- Sends the menu: where the word starts, each word with the characters
+-- that match what was typed, and the selected word's index, or -1.
+api.nvim_create_autocmd('CompleteChanged', {
+  callback = function()
+    local info = vim.fn.complete_info({ 'matches', 'selected' })
+    if info.selected == -1 or not typed then
+      local cursor = api.nvim_win_get_cursor(0)
+      local before = api.nvim_get_current_line():sub(1, cursor[2])
+      local start = vim.fn.match(before, '\\k*$')
+      typed = { row = cursor[1] - 1, col = start, text = before:sub(start + 1) }
+    end
+    local items = {}
+    for i, match in ipairs(info.matches) do
+      local positions = {}
+      if typed.text ~= '' then
+        positions = vim.fn.matchfuzzypos({ match.word }, typed.text)[2][1] or {}
+      end
+      items[i] = { match.word, positions }
+    end
+    -- Sent at once rather than scheduled, so a ping after the key that
+    -- opened the menu comes after it.
+    TextEditor.sendChanges()
+    vim.rpcnotify(chan, 'completion', typed.row, typed.col, items, info.selected)
+  end,
+})
+api.nvim_create_autocmd('CompleteDone', {
+  callback = function()
+    typed = nil
+    vim.rpcnotify(chan, 'completion')
+  end,
+})
 """#

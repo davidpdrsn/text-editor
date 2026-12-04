@@ -29,6 +29,9 @@ enum Scenario: String, CaseIterable {
     case yankFlash = "yank-flash"
     case leapPreview = "leap-preview"
     case leapLabels = "leap-labels"
+    case completion
+    case completionSelected = "completion-selected"
+    case completionAbove = "completion-above"
     case readme
 
     /// A leap waiting for its next key reads the key that waiting for
@@ -41,6 +44,7 @@ enum Scenario: String, CaseIterable {
         switch self {
         case .plainText: "notes.txt"
         case .visualBlock: "columns.txt"
+        case .completion, .completionSelected: "apps.toml"
         default: "notes.md"
         }
     }
@@ -48,8 +52,10 @@ enum Scenario: String, CaseIterable {
     var text: String {
         switch self {
         case .overview, .headingActive, .insertCursor, .visualSelection, .tableActive, .find, .leapPreview, .leapLabels,
-            .uncovered, .yankFlash:
+            .uncovered, .yankFlash, .completionAbove:
             Fixtures.overview
+        case .completion, .completionSelected:
+            Fixtures.apps
         case .visualBlock:
             Fixtures.columns
         case .readme:
@@ -105,6 +111,9 @@ enum Scenario: String, CaseIterable {
         case .leapPreview: "se"
         case .leapLabels: "sen"
         case .readme: "2j4w"
+        case .completion: "4Gohi"
+        case .completionSelected: "4Gohi<C-n><C-n>"
+        case .completionAbove: "GoSh"
         }
     }
 }
@@ -174,6 +183,17 @@ enum Fixtures {
         let total = budgets.reduce(0, +)
         print(total / budgets.count) // ¥13000 a day
         ```
+        """
+
+    static let apps = """
+        highlight = "line"
+
+        [[apps]]
+        name = "Rex"
+        hide_cursor = true
+
+        [[apps]]
+        name = "Lilo"
         """
 
     static let columns = """

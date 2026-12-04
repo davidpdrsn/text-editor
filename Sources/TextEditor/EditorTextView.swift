@@ -35,6 +35,7 @@ final class EditorTextView: NSTextView {
     private var selectionMovedByFind = false
     private var findsBackward = false
     private var leapLabels: [LeapLabel] = []
+    private var completionView: CompletionMenuView?
     /// The text that flashes after a yank or a put, and how long.
     private var flashed: [NSRange] = []
     private var flashGeneration = 0
@@ -188,6 +189,7 @@ final class EditorTextView: NSTextView {
         if abs(textContainerInset.width - margin) > 0.5 {
             textContainerInset = NSSize(width: margin, height: textContainerInset.height)
         }
+        placeCompletionMenu()
     }
 
     // MARK: Keys
@@ -201,8 +203,10 @@ final class EditorTextView: NSTextView {
     }
 
     /// Control keys macOS gives Emacs bindings, which insert mode keeps.
-    /// Other control keys go to Neovim, such as Ctrl-W and Ctrl-O.
-    private static let macControlKeys: Set<String> = ["a", "e", "b", "f", "n", "p", "d", "h", "k"]
+    /// Other control keys go to Neovim, such as Ctrl-W and Ctrl-O. Ctrl-N
+    /// and Ctrl-P go to Neovim too, which moves through the completion
+    /// menu with them, or by display line as Emacs does when there is none.
+    private static let macControlKeys: Set<String> = ["a", "e", "b", "f", "d", "h", "k"]
 
     override func keyDown(with event: NSEvent) {
         guard let session, !session.hasExited else { return super.keyDown(with: event) }
@@ -556,6 +560,7 @@ final class EditorTextView: NSTextView {
             }
         }
         updateCursor()
+        placeCompletionMenu()
     }
 
     private func scheduleRefresh() {
@@ -864,6 +869,38 @@ extension EditorTextView: @MainActor VimSessionHost {
             NSBezierPath(roundedRect: rect, xRadius: 3, yRadius: 3).fill()
             text.draw(at: NSPoint(x: rect.midX - size.width / 2, y: rect.minY + (rect.height - size.height) / 2))
         }
+    }
+
+    func showCompletion(_ menu: CompletionMenu?) {
+        guard let menu, !menu.items.isEmpty else {
+            completionView?.removeFromSuperview()
+            completionView = nil
+            return
+        }
+        if let view = completionView, view.completion.start == menu.start {
+            view.update(menu)
+        } else {
+            completionView?.removeFromSuperview()
+            let view = CompletionMenuView(menu: menu, font: characterBox(at: menu.start)?.font ?? Theme.body)
+            addSubview(view)
+            completionView = view
+        }
+        placeCompletionMenu()
+    }
+
+    /// Puts the menu's words under the word being completed, or over it
+    /// when there's no room under it, and inside the view.
+    private func placeCompletionMenu() {
+        guard let view = completionView, let word = characterBox(at: view.completion.start)?.rect else { return }
+        let visible = visibleRect
+        let size = view.frame.size
+        let gap: CGFloat = 4
+        let x = max(min(word.minX - CompletionMenuView.padding.width, visible.maxX - size.width - gap), visible.minX + gap)
+        var y = word.maxY + gap
+        if y + size.height > visible.maxY, word.minY - gap - size.height >= visible.minY {
+            y = word.minY - gap - size.height
+        }
+        view.setFrameOrigin(NSPoint(x: x, y: y))
     }
 
     func flash(_ ranges: [NSRange]) {

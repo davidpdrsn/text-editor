@@ -64,6 +64,11 @@ private final class FakeHost: VimSessionHost {
         flashes.append(ranges.map { storage.substring(with: $0) })
         events.append("flash")
     }
+
+    /// Every completion menu shown, or nil when it was hidden, in order.
+    var menus: [CompletionMenu?] = []
+
+    func showCompletion(_ menu: CompletionMenu?) { menus.append(menu) }
 }
 
 private let nvim = URL(fileURLWithPath: #filePath)
@@ -660,6 +665,77 @@ private func run(_ host: FakeHost, _ keys: [String]) async throws -> (FakeHost, 
         let (host, session) = try await run("text", ":", "x")
         #expect(session.mode == .normal)
         #expect(host.storage == "ext")
+        session.stop()
+    }
+
+    @Test func typingShowsMatchingWords() async throws {
+        let text = "highlight = 1\nhide_cursor = true\n"
+        let (host, session) = try await run(text, "Gohi")
+        let menu = try #require(host.menus.last ?? nil)
+        #expect(menu.start == (text as NSString).length)
+        #expect(menu.items.map(\.word) == ["highlight", "hide_cursor"])
+        #expect(menu.items.map(\.matched) == [[0, 1], [0, 1]])
+        #expect(menu.selected == nil)
+        session.stop()
+    }
+
+    @Test func fuzzyMatchesSkipCharacters() async throws {
+        let (host, session) = try await run("hide_cursor highlight\n", "Gohdc")
+        let menu = try #require(host.menus.last ?? nil)
+        #expect(menu.items.map(\.word) == ["hide_cursor"])
+        #expect(menu.items.first?.matched == [0, 2, 5])
+        session.stop()
+    }
+
+    @Test func controlNSelectsAndControlYAccepts() async throws {
+        let (host, session) = try await run("highlight = 1\nhide_cursor = true\n", "Gohi", "<C-n>")
+        let menu = try #require(host.menus.last ?? nil)
+        #expect(menu.selected == 0)
+        // What was typed still matches, though the text has the selection.
+        #expect(menu.items.map(\.matched) == [[0, 1], [0, 1]])
+        #expect(host.storage == "highlight = 1\nhide_cursor = true\nhighlight\n")
+        session.input("<C-n>")
+        await session.sync()
+        #expect((host.menus.last ?? nil)?.selected == 1)
+        session.input("<C-p>")
+        await session.sync()
+        #expect((host.menus.last ?? nil)?.selected == 0)
+        session.input("<C-y>")
+        await session.sync()
+        #expect(host.menus.last == .some(nil))
+        #expect(host.storage == "highlight = 1\nhide_cursor = true\nhighlight\n")
+        #expect(session.mode == .insert)
+        session.stop()
+    }
+
+    @Test func escapeHidesTheMenu() async throws {
+        let (host, session) = try await run("highlight\n", "Gohi", "<Esc>")
+        #expect(host.menus.last == .some(nil))
+        #expect(host.storage == "highlight\nhi\n")
+        session.stop()
+    }
+
+    @Test func aClickEndsCompletion() async throws {
+        let (host, session) = try await run("highlight\n", "Gohi", "<C-n>")
+        session.moveCursor(to: 0)
+        await session.sync()
+        #expect(host.menus.last == .some(nil))
+        #expect(host.storage == "highlight\nhighlight\n")
+        #expect(session.cursor == 0)
+        #expect(session.mode == .insert)
+        session.stop()
+    }
+
+    @Test func controlNWithoutAMenuMovesByDisplayLine() async throws {
+        let (host, session) = try await run("abc\ndef\nghi", "a<C-n>")
+        #expect(session.cursor == 5)
+        session.input("<C-p>")
+        await session.sync()
+        #expect(session.cursor == 1)
+        session.input("<Down>")
+        await session.sync()
+        #expect(session.cursor == 5)
+        #expect(host.menus.isEmpty)
         session.stop()
     }
 

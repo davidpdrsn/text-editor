@@ -98,21 +98,31 @@ end
 
 -- Only the app knows where lines wrap, so it moves the cursor by display
 -- line and answers with the new position.
-local function displayLine(direction)
-  return function()
-    local cursor = api.nvim_win_get_cursor(0)
-    local target = vim.rpcrequest(chan, 'display_line', cursor[1] - 1, cursor[2], direction * vim.v.count1)
-    if target ~= vim.NIL then
-      api.nvim_win_set_cursor(0, { target[1] + 1, target[2] })
-    end
+function TextEditor.displayLine(direction)
+  local cursor = api.nvim_win_get_cursor(0)
+  local target = vim.rpcrequest(chan, 'display_line', cursor[1] - 1, cursor[2], direction * vim.v.count1)
+  if target ~= vim.NIL then
+    api.nvim_win_set_cursor(0, { target[1] + 1, target[2] })
   end
+end
+local function displayLine(direction)
+  return function() TextEditor.displayLine(direction) end
 end
 map({ 'n', 'x' }, 'j', displayLine(1))
 map({ 'n', 'x' }, 'k', displayLine(-1))
-map({ 'n', 'x', 'i' }, '<Down>', displayLine(1))
-map({ 'n', 'x', 'i' }, '<Up>', displayLine(-1))
+map({ 'n', 'x' }, '<Down>', displayLine(1))
+map({ 'n', 'x' }, '<Up>', displayLine(-1))
 map({ 'n', 'x' }, 'gj', 'j')
 map({ 'n', 'x' }, 'gk', 'k')
+-- In insert mode the arrows, and Ctrl-N and Ctrl-P as in Emacs, move
+-- through the completion menu while it's open, and by display line when
+-- it isn't.
+for lhs, direction in pairs({ ['<Down>'] = 1, ['<Up>'] = -1, ['<C-n>'] = 1, ['<C-p>'] = -1 }) do
+  vim.keymap.set('i', lhs, function()
+    if vim.fn.pumvisible() == 1 then return lhs end
+    return '<Cmd>lua TextEditor.displayLine(' .. direction .. ')<CR>'
+  end, { expr = true, silent = true })
+end
 
 -- The app scrolls its own view. It answers with where the cursor goes, or
 -- nil to leave it.
@@ -181,8 +191,12 @@ end)
 function TextEditor.select(row, col, toRow, toCol)
   local mode = api.nvim_get_mode().mode
   local keys = ''
+  -- A click ends completion, keeping the text as it is.
+  if vim.fn.pumvisible() == 1 then
+    keys = '<C-y>'
+  end
   if mode:match('^[vVsS\22\19]') or (toRow and mode:match('^[iR]')) then
-    keys = '<Esc>'
+    keys = keys .. '<Esc>'
   end
   keys = keys .. string.format('<Cmd>call nvim_win_set_cursor(0, [%d, %d])<CR>', row + 1, col)
   if toRow then

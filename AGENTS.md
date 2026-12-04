@@ -45,6 +45,9 @@ make, such as paste or find and replace, go to Neovim instead.
 `Sources/EditorCore/NvimSetup.swift` is the Lua the session runs at start.
 It hands Neovim's display-line moves, scrolling, `/` and the clipboard to the
 app, which knows the layout.
+`Sources/EditorCore/NvimCommands.swift` adds commands of the app's own, such
+as leap and completion as you type. For completion, Neovim finds, sorts and
+inserts the words, and the app draws the menu.
 
 Neovim reads keys as soon as they arrive, but runs requests only when it
 isn't in the middle of a command, such as after `g`. So never make keys wait

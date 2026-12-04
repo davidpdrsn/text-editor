@@ -52,6 +52,8 @@ public protocol VimSessionHost: AnyObject {
     func showLeapLabels(_ labels: [LeapLabel])
     /// Flashes text that was yanked or put.
     func flash(_ ranges: [NSRange])
+    /// Shows the completion menu, or hides it.
+    func showCompletion(_ menu: CompletionMenu?)
     /// Whether Enter continues markdown lists.
     var continuesLists: Bool { get }
     var clipboard: String? { get set }
@@ -66,6 +68,46 @@ public struct LeapLabel: Equatable, Sendable {
     public init(offset: Int, label: Character?) {
         self.offset = offset
         self.label = label
+    }
+}
+
+/// The words insert mode offers to complete the word being typed, as
+/// Neovim finds and sorts them.
+public struct CompletionMenu: Equatable, Sendable {
+    /// Where the word being completed starts.
+    public let start: Int
+    public let items: [Item]
+    /// The selected item, which is in the text in place of what was typed,
+    /// or nil while the text has what was typed.
+    public let selected: Int?
+
+    public init(start: Int, items: [Item], selected: Int?) {
+        self.start = start
+        self.items = items
+        self.selected = selected
+    }
+
+    public struct Item: Equatable, Sendable {
+        public let word: String
+        /// The characters of `word` that match what was typed, as UTF-16
+        /// offsets of their starts.
+        public let matched: [Int]
+
+        public init(word: String, matched: [Int]) {
+            self.word = word
+            self.matched = matched
+        }
+
+        /// Neovim gives the matched characters as indices of code points.
+        init(word: String, matchedCodePoints: [Int]) {
+            var offsets: [Int] = []
+            var offset = 0
+            for scalar in word.unicodeScalars {
+                offsets.append(offset)
+                offset += scalar.utf16.count
+            }
+            self.init(word: word, matched: matchedCodePoints.filter(offsets.indices.contains).map { offsets[$0] })
+        }
     }
 }
 
@@ -305,6 +347,8 @@ public final class VimSession {
                 return LeapLabel(offset: index.offset(line: row, byteColumn: column), label: label.first)
             }
             host?.showLeapLabels(labels)
+        case "completion":
+            host?.showCompletion(completionMenu(params))
         case "clipboard_set":
             let lines = params.first?.arrayValue?.compactMap(\.stringValue) ?? []
             let type = params.count > 1 ? params[1].stringValue ?? "v" : "v"
@@ -361,6 +405,22 @@ public final class VimSession {
         default:
             return .null
         }
+    }
+
+    /// The menu from the start's line and byte column, the items as each
+    /// word and its matched characters, and the selected item's index, or
+    /// nil when there is no menu.
+    private func completionMenu(_ params: [MessagePackValue]) -> CompletionMenu? {
+        guard params.count == 4, let line = params[0].intValue, let column = params[1].intValue,
+            let items = params[2].arrayValue, let selected = params[3].intValue
+        else { return nil }
+        return CompletionMenu(
+            start: index.offset(line: line, byteColumn: column),
+            items: items.compactMap { item in
+                guard let item = item.arrayValue, item.count == 2, let word = item[0].stringValue else { return nil }
+                return CompletionMenu.Item(word: word, matchedCodePoints: item[1].arrayValue?.compactMap(\.intValue) ?? [])
+            },
+            selected: selected >= 0 ? selected : nil)
     }
 
     private func position(_ offset: Int) -> MessagePackValue {
