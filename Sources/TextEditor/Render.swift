@@ -32,6 +32,14 @@ enum Scenario: String, CaseIterable {
     case completion
     case completionSelected = "completion-selected"
     case completionAbove = "completion-above"
+    case typewriterPull = "typewriter-pull"
+    case typewriterLatched = "typewriter-latched"
+    case typewriter
+    case typewriterOff = "typewriter-off"
+    case typewriterBounce = "typewriter-bounce"
+    /// Every frame of a pull let go early, then one that latches, for
+    /// `--frames`.
+    case typewriterGesture = "typewriter-gesture"
     case readme
 
     /// A leap waiting for its next key reads the key that waiting for
@@ -60,6 +68,8 @@ enum Scenario: String, CaseIterable {
             Fixtures.columns
         case .readme:
             Fixtures.readme
+        case .typewriterPull, .typewriterLatched, .typewriter, .typewriterOff, .typewriterBounce, .typewriterGesture:
+            Fixtures.draft
         case .code:
             Fixtures.code
         case .plainText:
@@ -114,6 +124,7 @@ enum Scenario: String, CaseIterable {
         case .completion: "4Gohi"
         case .completionSelected: "4Gohi<C-n><C-n>"
         case .completionAbove: "GoSh"
+        case .typewriterPull, .typewriterLatched, .typewriter, .typewriterOff, .typewriterBounce, .typewriterGesture: "G$"
         }
     }
 }
@@ -183,6 +194,28 @@ enum Fixtures {
         let total = budgets.reduce(0, +)
         print(total / budgets.count) // ¥13000 a day
         ```
+        """
+
+    /// Prose longer than the window, for typewriter mode.
+    static let draft = """
+        # Field notes
+
+        The train left the city before sunrise, and for the first hour there was nothing outside the window but fog and the occasional light of a farmhouse. Most of the carriage slept. A man across the aisle kept a thermos between his knees and poured himself coffee every time the train slowed for a station.
+
+        By the time we reached the coast the fog had burned off. The sea was flat and grey, and the fishing boats sat on it as if someone had placed them there by hand. I wrote three pages about the boats and crossed out two of them.
+
+        The guesthouse was at the top of a hill, up a lane too narrow for the taxi. The owner met me halfway with a wheelbarrow for the suitcase. She asked whether I had come for the festival, and when I said I hadn't heard of it she laughed and said that was the right way to arrive.
+
+        In the evening the whole town walked down to the harbour. Children carried paper lanterns on sticks, and the older people brought folding chairs and set them in rows along the sea wall. Nobody seemed to be in charge. When it got dark the lanterns went into the water one at a time, and the tide took them out past the breakwater.
+
+        I stayed on the wall long after the chairs were folded up again. The lanterns were still visible far out, a loose line of small lights that slowly came apart as the current pulled them in different directions.
+
+        On the last day it rained, and the town went back to looking like any other town by the sea. The shops opened late and closed early. I spent the afternoon in a café by the station, reading the pages I had written and trying to decide which of them were worth keeping.
+
+        Most of them weren't. The boats, the lanterns and the woman with the wheelbarrow were all there, but described the way you describe things you expect to forget. The only page I kept whole was about the thermos.
+
+        The next morning I went back to the harbour to see whether any had washed up. A few had, soaked and flattened against the rocks, and a boy was collecting them in a bucket. He said his grandmother dried them out and kept them for next year.
+
         """
 
     static let apps = """
@@ -255,7 +288,7 @@ enum Fixtures {
 enum Render {
     static func run(_ arguments: [String]) {
         guard arguments.count >= 2, let scenario = Scenario(rawValue: arguments[0]) else {
-            FileHandle.standardError.write(Data("usage: --render <scenario> <out.png> [--light|--dark] [--framed]\n".utf8))
+            FileHandle.standardError.write(Data("usage: --render <scenario> <out.png> [--light|--dark] [--framed] [--frames <dir>]\n".utf8))
             exit(2)
         }
         let output = URL(fileURLWithPath: arguments[1])
@@ -334,6 +367,10 @@ enum Render {
             textView.waitForVim()
         }
 
+        if let gesture = GesturePlayer(scenario: scenario, textView: textView, arguments: arguments) {
+            gesture.play()
+        }
+
         if scenario == .emptySmall {
             // A window made smaller than it was doesn't scroll a text that
             // fits, nor one made larger again.
@@ -352,6 +389,7 @@ enum Render {
 
         // Give images time to load and layout time to settle.
         RunLoop.main.run(until: Date().addingTimeInterval(1.5))
+
         textView.refresh()
         textView.display()
         capture(window, to: output, framed: arguments.contains("--framed"))
@@ -363,7 +401,7 @@ enum Render {
     /// goes, so each key gives Neovim a moment to answer the one before.
     /// Waiting for it properly would break a command in the middle, such
     /// as `gg`.
-    private static func type(_ keys: String, into textView: EditorTextView) {
+    static func type(_ keys: String, into textView: EditorTextView) {
         var rest = Substring(keys)
         while let c = rest.first {
             var characters = String(c)
@@ -403,11 +441,16 @@ enum Render {
         }
     }
 
+    static func fail(_ message: String) -> Never {
+        FileHandle.standardError.write(Data((message + "\n").utf8))
+        exit(1)
+    }
+
     /// Draws the window's frame view, title bar included, into a PNG.
     /// Unlike screencapture this needs no Screen Recording permission.
     /// Framed, it has rounded corners, a border and a shadow on a clear
     /// margin, as a window on screen does.
-    private static func capture(_ window: NSWindow, to url: URL, framed: Bool) {
+    static func capture(_ window: NSWindow, to url: URL, framed: Bool) {
         guard let frameView = window.contentView?.superview else { exit(1) }
         let bounds = frameView.bounds
         guard let bitmap = frameView.bitmapImageRepForCachingDisplay(in: bounds) else { exit(1) }

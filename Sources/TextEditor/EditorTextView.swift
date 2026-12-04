@@ -40,6 +40,7 @@ final class EditorTextView: NSTextView {
     private var flashed: [NSRange] = []
     private var flashGeneration = 0
     static var flashDuration: TimeInterval = 0.2
+    private(set) lazy var typewriter = Typewriter(view: self)
 
     static func make(storage: NSTextStorage) -> EditorTextView {
         let layoutManager = EditorLayoutManager()
@@ -172,17 +173,15 @@ final class EditorTextView: NSTextView {
 
     /// The height the clip view shows the text in. Its insets keep the
     /// text clear of the window's rounded corners.
-    private var visibleHeight: CGFloat {
+    var visibleHeight: CGFloat {
         guard let clipView = superview as? NSClipView else { return 0 }
         let insets = clipView.contentInsets
         return max(clipView.bounds.height - insets.top - insets.bottom, 0)
     }
 
     override func setFrameSize(_ newSize: NSSize) {
-        // At least as tall as the visible area, so a click below a short
-        // text lands in the text view, and no taller, so it doesn't scroll.
         var newSize = newSize
-        newSize.height = max(newSize.height, visibleHeight)
+        newSize.height = fullHeight
         super.setFrameSize(newSize)
         // A centered column of readable width, like Obsidian's readable line length.
         let margin = max(Theme.minimumMargin, ((newSize.width - Theme.readableWidth) / 2).rounded())
@@ -190,6 +189,44 @@ final class EditorTextView: NSTextView {
             textContainerInset = NSSize(width: margin, height: textContainerInset.height)
         }
         placeCompletionMenu()
+    }
+
+    /// At least as tall as the visible area, so a click below a short
+    /// text lands in the text view, and no taller, so it doesn't scroll,
+    /// except into typewriter mode's room below the text. The text's
+    /// height comes from the layout, as NSTextView's own does, since
+    /// AppKit also passes the current height, room included.
+    private var fullHeight: CGFloat {
+        guard let layoutManager, let textContainer else { return visibleHeight }
+        let text = layoutManager.usedRect(for: textContainer).height + 2 * textContainerInset.height
+        return max(text, visibleHeight) + typewriter.room
+    }
+
+    /// Takes typewriter mode's room below the text.
+    func typewriterRoomChanged() {
+        super.setFrameSize(NSSize(width: frame.width, height: fullHeight))
+    }
+
+    /// The middle of the visible text, in view coordinates.
+    var visibleMiddle: CGFloat {
+        visibleRect.minY + visibleHeight / 2
+    }
+
+    /// How far the view scrolls down at most.
+    var scrollBottom: CGFloat {
+        max(frame.height - visibleHeight, 0)
+    }
+
+    /// Scrolls to `gap` points above the bottom, where a pull shows the
+    /// end of the text.
+    func typewriterScroll(belowBottom gap: CGFloat) {
+        scroll(NSPoint(x: visibleRect.minX, y: min(max(scrollBottom - gap, 0), scrollBottom)))
+    }
+
+    override func scrollWheel(with event: NSEvent) {
+        if !typewriter.scrollWheel(event) {
+            super.scrollWheel(with: event)
+        }
     }
 
     // MARK: Keys
@@ -519,12 +556,26 @@ final class EditorTextView: NSTextView {
             clipView.postsFrameChangedNotifications = true
             NotificationCenter.default.addObserver(
                 self, selector: #selector(clipViewFrameChanged), name: NSView.frameDidChangeNotification, object: clipView)
+            clipView.postsBoundsChangedNotifications = true
+            NotificationCenter.default.addObserver(
+                self, selector: #selector(clipViewScrolled), name: NSView.boundsDidChangeNotification, object: clipView)
+        }
+        if let scrollView = enclosingScrollView {
+            typewriter.attach(to: scrollView)
         }
         sizeToFit()
     }
 
     @objc private func clipViewFrameChanged() {
         sizeToFit()
+        typewriter.sizeGuide()
+        if typewriter.isOn {
+            centerCursorLine()
+        }
+    }
+
+    @objc private func clipViewScrolled() {
+        typewriter.didScroll()
     }
 
     @objc private func windowKeyChanged() {
@@ -558,6 +609,9 @@ final class EditorTextView: NSTextView {
             } else {
                 preview.setActive(activeRange)
             }
+        }
+        if typewriter.isOn {
+            centerCursorLine()
         }
         updateCursor()
         placeCompletionMenu()
@@ -726,6 +780,47 @@ final class EditorTextView: NSTextView {
 
     // MARK: Moving and scrolling
 
+    /// Scrolls the cursor's line to the middle of the window, as far as
+    /// the text goes, for typewriter mode.
+    func centerCursorLine() {
+        guard let line = cursorLineRect() else { return }
+        let visible = visibleRect
+        let y = min(max(line.midY - visibleHeight / 2, 0), scrollBottom)
+        if abs(y - visible.minY) > 0.5 {
+            scroll(NSPoint(x: visible.minX, y: y))
+        }
+    }
+
+    /// The cursor's line, as tall as its font, in view coordinates.
+    func cursorLineRect() -> NSRect? {
+        characterBox(at: cursorIndex)?.rect
+    }
+
+    /// The end of the last line, before the file's final newline. Neovim
+    /// keeps that newline as the file's end of line, so the cursor can't go
+    /// past it, onto the empty line NSTextView shows after it.
+    private var lastLineEnd: Int {
+        guard let storage = textStorage else { return 0 }
+        return storage.string.hasSuffix("\n") ? storage.length - 1 : storage.length
+    }
+
+    /// The last line the cursor can be on, as tall as its font, in view
+    /// coordinates.
+    func lastLineRect() -> NSRect? {
+        characterBox(at: lastLineEnd)?.rect
+    }
+
+    /// Moves the cursor to the end of the last line, unless it's on that
+    /// line already.
+    func moveCursorToLastLine() {
+        guard let last = lastLineRect(), let line = cursorLineRect(), abs(last.midY - line.midY) > 0.5 else { return }
+        if let session {
+            session.moveCursor(to: lastLineEnd)
+        } else {
+            setSelectedRange(NSRange(location: lastLineEnd, length: 0))
+        }
+    }
+
     func scroll(lineContaining index: Int, to position: ScrollPosition) {
         guard let layoutManager, let storage = textStorage, storage.length > 0 else { return }
         let glyph = layoutManager.glyphIndexForCharacter(at: min(index, storage.length - 1))
@@ -798,7 +893,10 @@ extension EditorTextView: @MainActor VimSessionHost {
         applyingVim {
             setSelectedRanges(ranges.map { NSValue(range: $0) }, affinity: .downstream, stillSelecting: false)
         }
-        scrollRangeToVisible(NSRange(location: cursorIndex, length: 0))
+        // Typewriter mode centers the cursor's line in refresh instead.
+        if !typewriter.isOn {
+            scrollRangeToVisible(NSRange(location: cursorIndex, length: 0))
+        }
         refresh()
     }
 
@@ -986,14 +1084,18 @@ extension EditorTextView: @MainActor VimSessionHost {
             return nil
         }
         let lines = CGFloat(count)
+        // Typewriter mode keeps the cursor's line in the middle, so the
+        // commands that move the text and not the cursor turn it off.
         switch command {
         case .center:
             scroll(lineContaining: cursor, to: .center)
             return nil
         case .top:
+            typewriter.turnOff()
             scroll(lineContaining: cursor, to: .top)
             return nil
         case .bottom:
+            typewriter.turnOff()
             scroll(lineContaining: cursor, to: .bottom)
             return nil
         case .halfPageDown: return scrollAndMove(by: visible.height / 2 * lines)
@@ -1001,9 +1103,11 @@ extension EditorTextView: @MainActor VimSessionHost {
         case .pageDown: return scrollAndMove(by: (visible.height - 2 * lineHeight) * lines)
         case .pageUp: return scrollAndMove(by: -(visible.height - 2 * lineHeight) * lines)
         case .lineDown:
+            typewriter.turnOff()
             scroll(NSPoint(x: visible.minX, y: min(visible.minY + lineHeight * lines, max(frame.height - visible.height, 0))))
             return keepVisible()
         case .lineUp:
+            typewriter.turnOff()
             scroll(NSPoint(x: visible.minX, y: max(visible.minY - lineHeight * lines, 0)))
             return keepVisible()
         case .screenTop:

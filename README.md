@@ -9,6 +9,13 @@ the line with the cursor.
   <img alt="A markdown note in Text Editor" src="Support/screenshot-light.png">
 </picture>
 
+## Typewriter mode
+
+To keep the line you're writing in the middle of the window, scroll past the
+end of the text with the trackpad until it clicks and the last line moves to
+the middle, and let go. The line with the cursor then stays there while you type and move the
+cursor. Scrolling again turns it off.
+
 ## Install
 
 Needs Nix, [just](https://github.com/casey/just) and Xcode or the Command Line
